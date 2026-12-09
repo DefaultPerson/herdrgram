@@ -820,3 +820,177 @@ def test_gemini_install_adds_provider_specific_hooks(
             if "--provider gemini" in hook["command"]
         ]
         assert len(matches) == 1
+
+
+_AGY_SESSION_ID = "e3f44faf-cb22-42d8-abd1-7004f761a2a3"
+_AGY_SUBAGENT_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+
+def test_antigravity_adapter_normalizes_and_filters_subagents() -> None:
+    adapter = get_hook_adapter("antigravity")
+    assert adapter is not None
+
+    payload: dict[str, object] = {
+        "hookEventName": "SessionStart",
+        "conversationId": _AGY_SESSION_ID,
+        "rootConversationId": _AGY_SESSION_ID,
+        "cwd": "/workspace/proj",
+        "transcriptPath": f"/home/u/.gemini/antigravity-cli/brain/{_AGY_SESSION_ID}/.system_generated/logs/transcript_full.jsonl",
+    }
+    assert detect_provider_from_payload(payload) == "antigravity"
+    normalized = adapter.normalize(payload)
+    assert normalized is not None
+    assert normalized.provider_name == "antigravity"
+    assert normalized.canonical_event_name == "SessionStart"
+    assert normalized.session_id == _AGY_SESSION_ID
+    assert str(normalized.cwd) == "/workspace/proj"
+    assert str(normalized.transcript_path).endswith("transcript_full.jsonl")
+
+    subagent_payload = dict(payload, conversationId=_AGY_SUBAGENT_ID)
+    assert adapter.normalize(subagent_payload) is None
+
+
+def test_antigravity_install_status_and_uninstall_preserve_other_groups(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ccgram.hook import _hook_status, _uninstall_hook
+
+    hooks_file = tmp_path / "hooks.json"
+    hooks_file.write_text(
+        json.dumps(
+            {
+                "shared-command-guard": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "run_command",
+                            "hooks": [{"type": "command", "command": "guard.py"}],
+                        }
+                    ]
+                }
+            }
+        )
+    )
+    monkeypatch.setattr("ccgram.hook._antigravity_hooks_file", lambda: hooks_file)
+
+    assert _hook_status("antigravity") == 1
+    assert _install_hook("antigravity") == 0
+    assert _install_hook("antigravity") == 0
+    assert _hook_status("antigravity") == 0
+
+    data = json.loads(hooks_file.read_text())
+    assert "shared-command-guard" in data
+    tracker = data["ccgram-session-tracker"]
+    for event_type in ("SessionStart", "PreInvocation", "Stop"):
+        assert len(tracker[event_type]) == 1
+        assert tracker[event_type][0]["command"] == _current_hook_command("antigravity")
+
+    assert _uninstall_hook("antigravity") == 0
+    assert _hook_status("antigravity") == 1
+    after = json.loads(hooks_file.read_text())
+    assert "shared-command-guard" in after
+    assert "ccgram-session-tracker" not in after
+
+
+def test_antigravity_herdr_hook_lifecycle_session_start_preinvocation_and_stop(
+    tmp_path: Path, monkeypatch
+) -> None:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    monkeypatch.setenv("CCGRAM_DIR", str(state_dir))
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    monkeypatch.setenv("HERDR_WORKSPACE_ID", "w11")
+    monkeypatch.setenv("HERDR_PANE_ID", "w11:pR")
+    monkeypatch.setattr("ccgram.hook._configure_hook_logging", lambda: None)
+    monkeypatch.setattr(
+        "ccgram.hook._is_non_interactive_or_nested_antigravity", lambda: False
+    )
+
+    live_record = {
+        "agent": "agy",
+        "workspace_id": "w11",
+        "pane_id": "w11:pR",
+        "tab_id": "w11:tR",
+        "terminal_id": "term-agy-42",
+        "cwd": str(tmp_path / "proj"),
+    }
+    target_id = HerdrManager().target_id_for_live_record(live_record)
+    assert target_id is not None
+    agent_list = subprocess.CompletedProcess(
+        args=[],
+        returncode=0,
+        stdout=json.dumps({"result": {"agents": [live_record]}}),
+        stderr="",
+    )
+    transcript = str(
+        tmp_path
+        / ".gemini"
+        / "antigravity-cli"
+        / "brain"
+        / _AGY_SESSION_ID
+        / ".system_generated"
+        / "logs"
+        / "transcript_full.jsonl"
+    )
+
+    def _invoke(payload: dict[str, object]) -> dict[str, object]:
+        out = io.StringIO()
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        monkeypatch.setattr(sys, "stdout", out)
+        with patch("ccgram.hook.subprocess.run", return_value=agent_list):
+            hook_main(provider_name="antigravity")
+        return json.loads(out.getvalue())
+
+    # 1. SessionStart writes session_map with replay_from_start=True and outputs {}
+    start_payload: dict[str, object] = {
+        "hookEventName": "SessionStart",
+        "conversationId": _AGY_SESSION_ID,
+        "rootConversationId": _AGY_SESSION_ID,
+        "cwd": str(tmp_path / "proj"),
+        "transcriptPath": transcript,
+    }
+    assert _invoke(start_payload) == {}
+    session_map = json.loads((state_dir / "session_map.json").read_text())
+    entry = session_map[f"herdr:{target_id}"]
+    assert entry["session_id"] == _AGY_SESSION_ID
+    assert entry["provider_name"] == "antigravity"
+    assert entry["transcript_path"] == transcript
+    assert entry["replay_from_start"] is True
+
+    # 2. PreInvocation on a resumed session (empty session_map) seeds it without replay_from_start
+    #    and does not append noise to events.jsonl.
+    (state_dir / "session_map.json").unlink()
+    (state_dir / "events.jsonl").unlink()
+    pre_payload = dict(start_payload, hookEventName="PreInvocation", invocationNum=0)
+    assert _invoke(pre_payload) == {}
+    session_map = json.loads((state_dir / "session_map.json").read_text())
+    entry = session_map[f"herdr:{target_id}"]
+    assert entry["session_id"] == _AGY_SESSION_ID
+    assert entry.get("replay_from_start") is not True
+    assert not (state_dir / "events.jsonl").exists()
+
+    # 3. Stop writes a Stop event to events.jsonl and prints {"decision":"allow"}
+    stop_payload = dict(
+        start_payload,
+        hookEventName="Stop",
+        terminationReason="NO_TOOL_CALL",
+        fullyIdle=True,
+    )
+    assert _invoke(stop_payload) == {"decision": "allow"}
+    events = [
+        json.loads(line)
+        for line in (state_dir / "events.jsonl").read_text().splitlines()
+        if line.strip()
+    ]
+    assert len(events) == 1
+    assert events[0]["event"] == "Stop"
+    assert events[0]["data"]["provider_name"] == "antigravity"
+
+    # 4. Subagent Stop is ignored without touching state yet still prints valid Stop JSON
+    subagent_stop = dict(stop_payload, conversationId=_AGY_SUBAGENT_ID)
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(subagent_stop)))
+    monkeypatch.setattr(sys, "stdout", out)
+    with patch("ccgram.hook.subprocess.run", return_value=agent_list) as mock_run:
+        hook_main(provider_name="antigravity")
+    mock_run.assert_not_called()
+    assert json.loads(out.getvalue()) == {"decision": "allow"}

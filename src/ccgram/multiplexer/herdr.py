@@ -304,7 +304,19 @@ def herdr_session_target_id(composite: HerdrSessionComposite) -> str:
 
 # Agents that can stay sessionless for a while yet still expose a unique
 # terminal identity, so a stand-in target can be minted for the gap.
-_TERMINAL_FALLBACK_AGENTS = frozenset({"claude", "codex", "gemini"})
+_TERMINAL_FALLBACK_AGENTS = frozenset(
+    {"claude", "codex", "gemini", "agy", "antigravity"}
+)
+
+# Agents for which Herdr itself does not publish a durable ``agent_session``
+# (no built-in Herdr integration). Their terminal-derived target is their sole
+# live identity and never transitions into a second target, so
+# ``CCGRAM_HERDR_REQUIRE_NATIVE_SESSION`` must not hide them from discovery.
+_TERMINAL_ONLY_AGENTS = frozenset({"agy", "antigravity", "gemini"})
+
+# Map Herdr's binary/manifest agent names to ccgram's canonical provider names
+# when publishing ``WindowRef.native_agent``.
+_AGENT_PROVIDER_ALIASES: Mapping[str, str] = {"agy": "antigravity"}
 
 # How long a target handed to topic creation stays eligible to be published as
 # superseded, and how many are remembered. A Claude session names itself within
@@ -656,10 +668,9 @@ class HerdrManager:
         Completeness means every *addressable* guarded target. A record that
         merely names a tool is not one: a recognised agent without a composite
         already gets a terminal-derived identity, and what is left parses to
-        None because ccgram does not recognise the agent at all. Antigravity is
-        the live example, supported here and documented to stay sessionless
-        until its first prompt, so counting it would make reconciliation
-        unknown for every topic while one sits idle.
+        None because ccgram does not recognise the agent at all (for example an
+        unsupported agent like Cursor or Devin), so counting it would make
+        reconciliation unknown for every topic while one sits idle.
         """
         result = await self._call_json(["agent", "list"])
         if result is None:
@@ -769,6 +780,11 @@ class HerdrManager:
             record.composite.value if record.composite.kind == "id" else ""
         )
         named_session = record.composite.kind == "id"
+        native_agent = (
+            _AGENT_PROVIDER_ALIASES.get(record.composite.agent, record.composite.agent)
+            if native_session_id
+            else ""
+        )
         return WindowRef(
             window_id=record.target_id,
             window_name=label,
@@ -777,9 +793,13 @@ class HerdrManager:
             topic_eligible=adoptable
             and is_herdr_session_target(record.target_id)
             and bool(record.composite.agent.strip())
-            and (named_session or not config.herdr_require_native_session),
+            and (
+                named_session
+                or record.composite.agent in _TERMINAL_ONLY_AGENTS
+                or not config.herdr_require_native_session
+            ),
             native_session_id=native_session_id,
-            native_agent=record.composite.agent if native_session_id else "",
+            native_agent=native_agent,
             alias_window_ids=self._superseded_target_ids(record),
         )
 

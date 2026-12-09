@@ -28,11 +28,19 @@ from ccgram.providers.base import (
     RESUME_ID_RE,
     ResumableSession,
     SessionStartEvent,
+    StatusUpdate,
 )
 from ccgram.tool_format import format_tool_line
 
 _TRANSCRIPT_MAX_AGE_SECS = 120.0
 _MAX_CWD_SCAN_LINES = 30
+_MAX_SUMMARY_PREVIEW_CHARS = 80
+_TOOL_TIMESTAMP_PREFIX_RE = re.compile(
+    r"^(?:Created At:[^\n]*\n)?(?:Completed At:[^\n]*\n)?"
+)
+_BRAILLE_SPINNER_RE = re.compile(r"^\s*[\u2801-\u28FF]+\s+(.+?)\s*$")
+_ESC_CANCEL_FOOTER_RE = re.compile(r"(?i)^\s*─{3,}\s*esc to cancel\b")
+_NON_TEXT_ENTRY_TYPES = frozenset({"generic", "system_message", "checkpoint"})
 
 # Antigravity CLI known slash commands
 _ANTIGRAVITY_BUILTINS: dict[str, str] = {
@@ -174,6 +182,8 @@ def clean_antigravity_content(text: str) -> str:
 def resolve_antigravity_role(entry: dict[str, Any]) -> MessageRole | None:
     """Resolve entry to MessageRole ('user' or 'assistant')."""
     entry_type = str(entry.get("type", "")).lower()
+    if entry_type in _NON_TEXT_ENTRY_TYPES:
+        return None
     source = str(entry.get("source", "")).lower()
 
     if entry_type in _ANTIGRAVITY_ROLE_MAP:
@@ -288,7 +298,67 @@ def _read_last_conversations(brain_dir: Path) -> dict[str, str]:
 
 
 def _conversation_transcript(brain_dir: Path, session_id: str) -> Path:
-    return brain_dir / session_id / ".system_generated" / "logs" / "transcript.jsonl"
+    logs_dir = brain_dir / session_id / ".system_generated" / "logs"
+    full_path = logs_dir / "transcript_full.jsonl"
+    if full_path.is_file():
+        return full_path
+    return logs_dir / "transcript.jsonl"
+
+
+def _parse_metadata_record(
+    session_id: str, record: Any
+) -> tuple[str, list[str], int | None] | None:
+    if not isinstance(record, dict) or record.get("is_internal") is True:
+        return None
+    summary_obj = record.get("summary")
+    if not isinstance(summary_obj, dict) or summary_obj.get("Internal") is True:
+        return None
+    title = str(summary_obj.get("Title") or "").strip()
+    preview = str(summary_obj.get("Preview") or "").strip()
+    label = " ".join((title or preview).split())
+    if len(label) > _MAX_SUMMARY_PREVIEW_CHARS:
+        label = label[: _MAX_SUMMARY_PREVIEW_CHARS - 1] + "…"
+    if not label:
+        label = session_id[:12]
+
+    cwds: list[str] = []
+    raw_uris = summary_obj.get("WorkspaceURIs")
+    if isinstance(raw_uris, list):
+        for uri in raw_uris:
+            decoded = _decode_workspace_path(uri) if isinstance(uri, str) else None
+            resolved = _resolve_workspace_path(decoded) if decoded else None
+            if resolved and resolved not in cwds:
+                cwds.append(resolved)
+
+    num_steps = summary_obj.get("NumSteps")
+    msg_count = num_steps if isinstance(num_steps, int) and num_steps >= 0 else None
+    return label, cwds, msg_count
+
+
+def _read_conversation_metadata(
+    brain_dir: Path,
+) -> dict[str, tuple[str, list[str], int | None]]:
+    """Read ``cache/conversation_metadata.json`` -> ``{session_id: (summary, cwds, steps)}``."""
+    meta_file = brain_dir.parent / "cache" / "conversation_metadata.json"
+    try:
+        payload = json.loads(meta_file.read_text(encoding="utf-8"))
+    except OSError, json.JSONDecodeError, ValueError:
+        return {}
+    conversations = payload.get("conversations") if isinstance(payload, dict) else None
+    if not isinstance(conversations, dict):
+        return {}
+
+    result: dict[str, tuple[str, list[str], int | None]] = {}
+    for session_id, record in conversations.items():
+        if (
+            not isinstance(session_id, str)
+            or RESUME_ID_RE.fullmatch(session_id) is None
+        ):
+            continue
+        parsed = _parse_metadata_record(session_id, record)
+        if parsed is not None:
+            result[session_id] = parsed
+    return result
 
 
 def _read_antigravity_workspace_cwd(
@@ -343,7 +413,7 @@ def _collect_brain_candidates(
         if not conversation_dir.is_dir():
             continue
         session_id = conversation_dir.name
-        log_file = conversation_dir / ".system_generated" / "logs" / "transcript.jsonl"
+        log_file = _conversation_transcript(brain_dir, session_id)
         if not log_file.is_file():
             continue
         try:
@@ -356,10 +426,51 @@ def _collect_brain_candidates(
     return candidates
 
 
+def _metadata_resumable_sessions(
+    brain_dir: Path,
+    resolved_cwd: str | None,
+    seen_ids: set[str],
+    metadata: dict[str, tuple[str, list[str], int | None]],
+) -> list[tuple[float, ResumableSession]]:
+    sessions: list[tuple[float, ResumableSession]] = []
+    for session_id, (summary, cwds, msg_count) in metadata.items():
+        if session_id in seen_ids or not cwds:
+            continue
+        if resolved_cwd is not None:
+            if resolved_cwd not in cwds:
+                continue
+            workspace_cwd = resolved_cwd
+        else:
+            workspace_cwd = next((c for c in cwds if Path(c).is_dir()), "")
+            if not workspace_cwd:
+                continue
+        log_file = _conversation_transcript(brain_dir, session_id)
+        try:
+            mtime = log_file.stat().st_mtime
+        except OSError:
+            continue
+        seen_ids.add(session_id)
+        sessions.append(
+            (
+                mtime,
+                ResumableSession(
+                    session_id=session_id,
+                    summary=summary,
+                    cwd=workspace_cwd,
+                    provider_name="antigravity",
+                    mtime=mtime,
+                    msg_count=msg_count,
+                ),
+            )
+        )
+    return sessions
+
+
 def _cached_resumable_sessions(
     brain_dir: Path,
     resolved_cwd: str | None,
     seen_ids: set[str],
+    metadata: dict[str, tuple[str, list[str], int | None]] | None = None,
 ) -> list[tuple[float, ResumableSession]]:
     sessions: list[tuple[float, ResumableSession]] = []
     for workspace_cwd, session_id in _read_last_conversations(brain_dir).items():
@@ -375,19 +486,48 @@ def _cached_resumable_sessions(
         if session_id in seen_ids:
             continue
         seen_ids.add(session_id)
+        meta = metadata.get(session_id) if metadata else None
         sessions.append(
             (
                 mtime,
                 ResumableSession(
                     session_id=session_id,
-                    summary=session_id[:12],
+                    summary=meta[0] if meta else session_id[:12],
                     cwd=workspace_cwd,
                     provider_name="antigravity",
                     mtime=mtime,
+                    msg_count=meta[2] if meta else None,
                 ),
             )
         )
     return sessions
+
+
+def _metadata_transcript_candidate(
+    brain_dirs: list[Path],
+    resolved_cwd: str,
+    age_limit: float,
+    now: float,
+) -> tuple[float, Path, str] | None:
+    candidates: list[tuple[float, Path, str]] = []
+    for brain_dir in brain_dirs:
+        for session_id, (_summary, cwds, _steps) in _read_conversation_metadata(
+            brain_dir
+        ).items():
+            if resolved_cwd not in cwds:
+                continue
+            log_file = _conversation_transcript(brain_dir, session_id)
+            try:
+                mtime = log_file.stat().st_mtime
+            except OSError:
+                continue
+            if age_limit > 0 and now - mtime > age_limit:
+                continue
+            candidates.append((mtime, log_file, session_id))
+    if not candidates:
+        return None
+    candidates.sort(reverse=True)
+    return candidates[0]
 
 
 def _mapped_transcript_candidate(
@@ -412,13 +552,220 @@ def _mapped_transcript_candidate(
     return len(candidates) > 1, candidates[0] if len(candidates) == 1 else None
 
 
+def _shorten_path_for_cwd(path_value: str, cwd: str | None) -> str:
+    if not path_value:
+        return ""
+    if cwd:
+        prefix = cwd.rstrip("/") + "/"
+        if path_value.startswith(prefix):
+            return path_value[len(prefix) :]
+    home = str(Path.home())
+    if path_value.startswith(home + "/"):
+        return "~" + path_value[len(home) :]
+    return path_value
+
+
+def _format_file_tool_summary(
+    tool_name: str, args: dict[str, Any], cwd: str | None
+) -> str:
+    raw_path = args.get("Path")
+    if not isinstance(raw_path, str) or not raw_path:
+        return ""
+    short = _shorten_path_for_cwd(raw_path, cwd)
+    if tool_name != "read_file":
+        return short
+    start, end = args.get("StartLine"), args.get("EndLine")
+    if isinstance(start, int) and isinstance(end, int):
+        return f"{short}:{start}-{end}"
+    return f"{short}:{start}+" if isinstance(start, int) else short
+
+
+def _format_steps_summary(args: dict[str, Any]) -> str:
+    steps = args.get("steps")
+    if not isinstance(steps, list) or not steps:
+        return ""
+    for step in steps:
+        if isinstance(step, dict) and step.get("status") == "in_progress":
+            title = step.get("title")
+            if isinstance(title, str) and title:
+                return title
+    done = sum(1 for s in steps if isinstance(s, dict) and s.get("status") == "done")
+    return f"{done}/{len(steps)} done"
+
+
+def _format_mcp_summary(args: dict[str, Any]) -> str:
+    server, tool = args.get("ServerName"), args.get("ToolName")
+    if isinstance(server, str) and isinstance(tool, str):
+        return f"{server}.{tool}"
+    return str(tool or server or "")
+
+
+def _format_schedule_summary(args: dict[str, Any]) -> str:
+    cron = args.get("CronExpression")
+    if isinstance(cron, str) and cron:
+        return cron
+    dur = args.get("DurationSeconds")
+    if isinstance(dur, (int, float)):
+        return f"{dur}s"
+    prompt = args.get("Prompt")
+    return prompt if isinstance(prompt, str) else ""
+
+
+def _format_question_summary(args: dict[str, Any]) -> str:
+    questions = args.get("questions")
+    if isinstance(questions, list) and questions and isinstance(questions[0], dict):
+        q = questions[0].get("question")
+        if isinstance(q, str):
+            return q
+    return ""
+
+
+def _first_str_arg(args: dict[str, Any], *keys: str) -> str:
+    for key in keys:
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            return val
+    return ""
+
+
+def _format_antigravity_tool_summary(tool_name: str, args: Any, cwd: str | None) -> str:
+    """Build a compact argument summary for an Antigravity CLI tool call."""
+    if not isinstance(args, dict) or not args:
+        return ""
+    lower = tool_name.lower()
+    if lower in {"read_file", "edit_file", "write_file"}:
+        return _format_file_tool_summary(lower, args, cwd)
+    dispatch = {
+        "run_command": lambda a: _first_str_arg(a, "CommandLine", "toolSummary"),
+        "search_web": lambda a: _first_str_arg(a, "query"),
+        "call_mcp_tool": _format_mcp_summary,
+        "invoke_subagent": lambda a: _first_str_arg(a, "Role", "TypeName"),
+        "manage_task": lambda a: (
+            f"{a.get('Action') or ''} {a.get('TaskId') or ''}".strip()
+        ),
+        "update_steps": _format_steps_summary,
+        "ask_question": _format_question_summary,
+        "schedule": _format_schedule_summary,
+        "list_resources": lambda a: _first_str_arg(a, "Uri", "ServerName"),
+        "read_resource": lambda a: _first_str_arg(a, "Uri", "ServerName"),
+    }
+    handler = dispatch.get(lower)
+    if handler is not None:
+        return handler(args)
+    return next((v for v in args.values() if isinstance(v, str) and v.strip()), "")
+
+
+def _strip_tool_timestamp_header(text: str) -> str:
+    """Strip Antigravity's ``Created At / Completed At`` prefix from GENERIC results."""
+    return _TOOL_TIMESTAMP_PREFIX_RE.sub("", text, count=1).strip()
+
+
+def _detect_antigravity_interactive(non_empty: list[str]) -> StatusUpdate | None:
+    tail_3 = "\n".join(non_empty[-3:]).lower()
+    tail_8 = "\n".join(non_empty[-8:]).lower()
+    if (
+        "do you trust the contents of this project?" in tail_8
+        and "yes, i trust this folder" in tail_8
+    ):
+        return StatusUpdate(
+            raw_text="\n".join(non_empty[-10:]),
+            display_label="TrustPrompt",
+            is_interactive=True,
+            ui_type="TrustPrompt",
+        )
+    if "navigate" in tail_3 and "tab amend" in tail_3:
+        return StatusUpdate(
+            raw_text="\n".join(non_empty[-14:]),
+            display_label="PermissionPrompt",
+            is_interactive=True,
+            ui_type="PermissionPrompt",
+        )
+    if "navigate" in tail_3 and "esc skip" in tail_3:
+        return StatusUpdate(
+            raw_text="\n".join(non_empty[-14:]),
+            display_label="AskUserQuestion",
+            is_interactive=True,
+            ui_type="AskUserQuestion",
+        )
+    return None
+
+
+def _parse_antigravity_tool_result(
+    entry: dict[str, Any],
+    entry_type: str,
+    pending: dict[str, Any],
+    timestamp: str,
+) -> AgentMessage | None:
+    explicit_id = (
+        entry.get("tool_call_id") or entry.get("id") or entry.get("tool_name") or ""
+    )
+    tool_id = (
+        str(explicit_id) if explicit_id else (next(iter(pending)) if pending else "")
+    )
+    tool_name = pending.pop(tool_id, None) if tool_id else None
+    if not tool_name:
+        tool_name = str(entry.get("tool_name") or "tool")
+    content = entry.get("content", "")
+    res_text = str(content) if content else ""
+    if entry_type == "GENERIC" and res_text:
+        res_text = _strip_tool_timestamp_header(res_text)
+    if not res_text:
+        return None
+    return AgentMessage(
+        text=res_text,
+        role="assistant",
+        content_type="tool_result",
+        tool_name=tool_name,
+        tool_use_id=tool_id or None,
+        timestamp=timestamp or None,
+    )
+
+
+def _parse_antigravity_tool_calls(
+    entry: dict[str, Any],
+    pending: dict[str, Any],
+    cwd: str | None,
+    timestamp: str,
+) -> list[AgentMessage]:
+    tool_calls = entry.get("tool_calls")
+    if not isinstance(tool_calls, list):
+        return []
+    step_index = entry.get("step_index")
+    step_tag = step_index if isinstance(step_index, int) else "x"
+    results: list[AgentMessage] = []
+    for tc_idx, tc in enumerate(tool_calls):
+        if not isinstance(tc, dict):
+            continue
+        explicit_tc_id = tc.get("id") or tc.get("tool_call_id")
+        tool_id = (
+            explicit_tc_id
+            if isinstance(explicit_tc_id, str) and explicit_tc_id
+            else f"agy-{step_tag}-{tc_idx}"
+        )
+        tool_name = str(tc.get("name") or "unknown")
+        pending[tool_id] = tool_name
+        summary = _format_antigravity_tool_summary(tool_name, tc.get("args"), cwd)
+        results.append(
+            AgentMessage(
+                text=format_tool_line(tool_name, summary),
+                role="assistant",
+                content_type="tool_use",
+                tool_name=tool_name,
+                tool_use_id=tool_id,
+                timestamp=timestamp or None,
+            )
+        )
+    return results
+
+
 class AntigravityProvider(JsonlProvider):
     """Provider for Google Antigravity CLI (agy)."""
 
     _CAPS = ProviderCapabilities(
         name="antigravity",
         launch_command="agy",
-        supports_hook=False,
+        supports_hook=True,
+        hook_install_managed_by_ccgram=True,
         supports_resume=True,
         supports_resume_picker=True,
         supports_continue=True,
@@ -429,7 +776,8 @@ class AntigravityProvider(JsonlProvider):
         uses_pyte_status_parsing=False,
         builtin_commands=tuple(sorted(_ANTIGRAVITY_BUILTINS.keys())),
         supports_user_command_discovery=False,
-        has_yolo_confirmation=False,
+        has_yolo_confirmation=True,
+        names_session_on_first_prompt=True,
         tui_picker_commands=frozenset(
             {
                 "agents",
@@ -478,8 +826,14 @@ class AntigravityProvider(JsonlProvider):
         candidates: list[tuple[float, ResumableSession]] = []
         seen_ids: set[str] = set()
         for brain_dir in get_antigravity_brain_dirs():
+            metadata = _read_conversation_metadata(brain_dir)
             candidates.extend(
-                _cached_resumable_sessions(brain_dir, resolved_cwd, seen_ids)
+                _metadata_resumable_sessions(
+                    brain_dir, resolved_cwd, seen_ids, metadata
+                )
+            )
+            candidates.extend(
+                _cached_resumable_sessions(brain_dir, resolved_cwd, seen_ids, metadata)
             )
             for mtime, log_file, session_id in _collect_brain_candidates(
                 brain_dir, 0, time.time()
@@ -493,15 +847,17 @@ class AntigravityProvider(JsonlProvider):
                 if workspace_cwd is None:
                     continue
                 seen_ids.add(session_id)
+                meta = metadata.get(session_id)
                 candidates.append(
                     (
                         mtime,
                         ResumableSession(
                             session_id=session_id,
-                            summary=session_id[:12],
+                            summary=meta[0] if meta else session_id[:12],
                             cwd=workspace_cwd,
                             provider_name="antigravity",
                             mtime=mtime,
+                            msg_count=meta[2] if meta else None,
                         ),
                     )
                 )
@@ -535,6 +891,10 @@ class AntigravityProvider(JsonlProvider):
         if ambiguous_mapping:
             return None
         if selected is None:
+            selected = _metadata_transcript_candidate(
+                brain_dirs, resolved_cwd, age_limit, now
+            )
+        if selected is None:
             candidates: list[tuple[float, Path, str]] = []
             for brain_dir in brain_dirs:
                 candidates.extend(_collect_brain_candidates(brain_dir, age_limit, now))
@@ -566,6 +926,31 @@ class AntigravityProvider(JsonlProvider):
         except OSError:
             return False
 
+    def parse_terminal_status(
+        self, pane_text: str, *, pane_title: str = ""
+    ) -> StatusUpdate | None:
+        """Parse Antigravity CLI terminal chrome for interactive prompts and spinner."""
+        del pane_title
+        if not pane_text:
+            return None
+        non_empty = [line.rstrip() for line in pane_text.splitlines() if line.strip()]
+        if not non_empty:
+            return None
+
+        interactive = _detect_antigravity_interactive(non_empty)
+        if interactive is not None:
+            return interactive
+
+        for line in reversed(non_empty[-12:]):
+            match = _BRAILLE_SPINNER_RE.match(line)
+            if match and (label := match.group(1).strip()):
+                return StatusUpdate(raw_text=label, display_label=label)
+
+        if any(_ESC_CANCEL_FOOTER_RE.match(line) for line in non_empty[-2:]):
+            return StatusUpdate(raw_text="working", display_label="working")
+
+        return None
+
     def build_status_snapshot(
         self,
         transcript_path: str,
@@ -589,76 +974,52 @@ class AntigravityProvider(JsonlProvider):
         self,
         entries: list[dict[str, Any]],
         pending_tools: dict[str, Any],
-        cwd: str | None = None,  # noqa: ARG002
+        cwd: str | None = None,
     ) -> tuple[list[AgentMessage], dict[str, Any]]:
         """Parse Antigravity JSONL entries into AgentMessages with tool tracking."""
         messages: list[AgentMessage] = []
         pending = dict(pending_tools)
+        result_types = {
+            "GENERIC",
+            "RUN_COMMAND",
+            "TOOL_RESULT",
+            "EXECUTE_RESULT",
+            "RESULT",
+        }
 
         for entry in entries:
-            role = resolve_antigravity_role(entry)
             entry_type = str(entry.get("type", "")).upper()
             timestamp = str(entry.get("created_at") or entry.get("timestamp") or "")
 
-            # Tool calls
-            tool_calls = entry.get("tool_calls")
-            if isinstance(tool_calls, list) and role == "assistant":
-                for tc in tool_calls:
-                    if not isinstance(tc, dict):
-                        continue
-                    tool_id = str(
-                        tc.get("id")
-                        or tc.get("tool_call_id")
-                        or tc.get("name")
-                        or "unknown"
-                    )
-                    tool_name = str(tc.get("name") or "unknown")
-                    pending[tool_id] = tool_name
-                    tool_text = format_tool_line(tool_name, "")
-                    messages.append(
-                        AgentMessage(
-                            text=tool_text,
-                            role="assistant",
-                            content_type="tool_use",
-                            tool_name=tool_name,
-                            tool_use_id=tool_id,
-                            timestamp=timestamp or None,
-                        )
-                    )
-
-            # Tool execution output/results
-            if entry_type in (
-                "RUN_COMMAND",
-                "TOOL_RESULT",
-                "EXECUTE_RESULT",
-                "RESULT",
-            ):
-                tool_id = str(
-                    entry.get("tool_call_id")
-                    or entry.get("id")
-                    or entry.get("tool_name")
-                    or ""
+            if entry_type in result_types:
+                result_msg = _parse_antigravity_tool_result(
+                    entry, entry_type, pending, timestamp
                 )
-                tool_name = pending.pop(tool_id, None) if tool_id else None
-                if not tool_name:
-                    tool_name = str(entry.get("tool_name") or "tool")
-                content = entry.get("content", "")
-                res_text = str(content) if content else ""
-                if res_text:
-                    messages.append(
-                        AgentMessage(
-                            text=res_text,
-                            role="assistant",
-                            content_type="tool_result",
-                            tool_name=tool_name,
-                            tool_use_id=tool_id or None,
-                            timestamp=timestamp or None,
-                        )
-                    )
+                if result_msg is not None:
+                    messages.append(result_msg)
                 continue
 
+            role = resolve_antigravity_role(entry)
+            if role is None:
+                continue
+
+            if role == "assistant":
+                thinking = entry.get("thinking")
+                if isinstance(thinking, str) and thinking.strip():
+                    messages.append(
+                        AgentMessage(
+                            text=thinking.strip(),
+                            role="assistant",
+                            content_type="thinking",
+                            timestamp=timestamp or None,
+                        )
+                    )
+                messages.extend(
+                    _parse_antigravity_tool_calls(entry, pending, cwd, timestamp)
+                )
+
             text = extract_antigravity_text(entry)
-            if text and role:
+            if text:
                 messages.append(
                     AgentMessage(
                         text=text,

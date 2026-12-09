@@ -75,6 +75,16 @@ def get_session_id(window_id: str) -> str | None:
     return sid if sid else None
 
 
+def is_session_id_claimed_by_other_window(session_id: str, window_id: str) -> bool:
+    """Return True if any other tracked window currently holds ``session_id``."""
+    if not session_id:
+        return False
+    return any(
+        other_wid != window_id and state.session_id == session_id
+        for other_wid, state in window_store.window_states.items()
+    )
+
+
 def get_cwd(window_id: str) -> str:
     """CWD for a window, or empty string when untracked."""
     state = window_store.window_states.get(window_id)
@@ -146,6 +156,7 @@ __all__ = [
     "get_transcript_path",
     "get_window_name",
     "is_provider_manually_overridden",
+    "is_session_id_claimed_by_other_window",
     "set_provider_manual_override",
     "set_window_approval_mode",
 ]

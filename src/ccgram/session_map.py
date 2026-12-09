@@ -238,6 +238,16 @@ def _prefer_existing_primary(
     incoming_sid = incoming.get("session_id", "")
     if not incoming_sid or incoming_sid == state.session_id:
         return None
+    # An explicit new-session hook (replay_from_start=True) or an existing
+    # session_id already owned by another live window must never trap this
+    # window on a stale or stolen session.
+    if incoming.get("replay_from_start") is True:
+        return None
+    if any(
+        other_wid != window_id and other_state.session_id == state.session_id
+        for other_wid, other_state in window_store.window_states.items()
+    ):
+        return None
 
     existing_mtime = _transcript_mtime(state.transcript_path)
     incoming_mtime = _transcript_mtime(incoming.get("transcript_path", ""))

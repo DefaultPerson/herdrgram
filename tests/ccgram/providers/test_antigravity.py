@@ -24,7 +24,10 @@ class TestAntigravityCapabilities:
         caps = provider.capabilities
         assert caps.name == "antigravity"
         assert caps.launch_command == "agy"
-        assert caps.has_yolo_confirmation is False
+        assert caps.supports_hook is True
+        assert caps.hook_install_managed_by_ccgram is True
+        assert caps.names_session_on_first_prompt is True
+        assert caps.has_yolo_confirmation is True
         assert caps.supports_resume is True
         assert caps.supports_continue is True
         assert caps.supports_user_command_discovery is False
@@ -629,3 +632,226 @@ class TestAntigravityRecoveryIntegration:
         sessions = scan_all_sessions("antigravity")
         assert len(sessions) == 1
         assert sessions[0].session_id == "sess-ag-2"
+
+
+class TestAntigravityLiveCliSchema:
+    def test_parses_thinking_tool_calls_with_args_and_generic_results(self):
+        provider = AntigravityProvider()
+        entries = [
+            {
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "created_at": "2026-12-09T13:00:00Z",
+                "content": "<USER_REQUEST>\ncheck status\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>",
+            },
+            {
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-09T13:00:01Z",
+                "thinking": "Need to inspect git status and hook file.",
+                "tool_calls": [
+                    {
+                        "name": "run_command",
+                        "args": {
+                            "CommandLine": "git status -s",
+                            "toolSummary": "Git status",
+                        },
+                    },
+                    {
+                        "name": "read_file",
+                        "args": {
+                            "Path": "/repo/src/hook.py",
+                            "StartLine": 1,
+                            "EndLine": 50,
+                        },
+                    },
+                ],
+            },
+            {
+                "step_index": 2,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "created_at": "2026-12-09T13:00:02Z",
+                "content": (
+                    "Created At: 2026-12-09T13:00:02Z\n"
+                    "Completed At: 2026-12-09T13:00:02Z\n"
+                    "Command exited with code 0.\n\nCommand output:\nM src/hook.py"
+                ),
+            },
+            {
+                "step_index": 3,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "created_at": "2026-12-09T13:00:02Z",
+                "content": (
+                    "Created At: 2026-12-09T13:00:02Z\n"
+                    "Completed At: 2026-12-09T13:00:02Z\n"
+                    "Showing lines 1-50 of 50\n1: import os"
+                ),
+            },
+            {
+                "step_index": 4,
+                "source": "SYSTEM",
+                "type": "SYSTEM_MESSAGE",
+                "content": "Internal system note",
+            },
+            {
+                "step_index": 5,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-09T13:00:03Z",
+                "content": "Everything looks clean.",
+            },
+        ]
+
+        messages, pending = provider.parse_transcript_entries(entries, {}, cwd="/repo")
+        assert pending == {}
+        assert [(m.role, m.content_type) for m in messages] == [
+            ("user", "text"),
+            ("assistant", "thinking"),
+            ("assistant", "tool_use"),
+            ("assistant", "tool_use"),
+            ("assistant", "tool_result"),
+            ("assistant", "tool_result"),
+            ("assistant", "text"),
+        ]
+        assert messages[0].text == "check status"
+        assert messages[1].text == "Need to inspect git status and hook file."
+        assert "git status -s" in messages[2].text
+        assert "src/hook.py:1-50" in messages[3].text
+        assert messages[2].tool_use_id == messages[4].tool_use_id
+        assert messages[3].tool_use_id == messages[5].tool_use_id
+        assert messages[4].tool_name == "run_command"
+        assert messages[4].text.startswith("Command exited with code 0.")
+        assert messages[5].tool_name == "read_file"
+        assert messages[5].text.startswith("Showing lines 1-50 of 50")
+        assert messages[6].text == "Everything looks clean."
+
+    def test_parse_history_entry_skips_generic_and_system_messages(self):
+        provider = AntigravityProvider()
+        assert (
+            provider.parse_history_entry(
+                {"source": "MODEL", "type": "GENERIC", "content": "raw tool output"}
+            )
+            is None
+        )
+        assert (
+            provider.parse_history_entry(
+                {"source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "sys"}
+            )
+            is None
+        )
+        assert (
+            provider.parse_history_entry(
+                {"source": "SYSTEM", "type": "CHECKPOINT", "content": "compact"}
+            )
+            is None
+        )
+        user_msg = provider.parse_history_entry(
+            {
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "content": "<USER_REQUEST>\nhi\n</USER_REQUEST>",
+            }
+        )
+        assert user_msg is not None
+        assert user_msg.role == "user"
+        assert user_msg.text == "hi"
+
+    def test_discovers_all_sessions_from_conversation_metadata_and_prefers_full_transcript(
+        self, tmp_path, monkeypatch
+    ):
+        provider = AntigravityProvider()
+        data_root = tmp_path / ".gemini" / "antigravity-cli"
+        project = tmp_path / "proj"
+        project.mkdir()
+
+        s1 = "11111111-1111-1111-1111-111111111111"
+        s2 = "22222222-2222-2222-2222-222222222222"
+        for sid in (s1, s2):
+            logs = data_root / "brain" / sid / ".system_generated" / "logs"
+            logs.mkdir(parents=True)
+            (logs / "transcript.jsonl").write_text('{"type":"USER_INPUT"}\n')
+            (logs / "transcript_full.jsonl").write_text('{"type":"USER_INPUT"}\n')
+
+        meta_file = data_root / "cache" / "conversation_metadata.json"
+        meta_file.parent.mkdir(parents=True)
+        meta_file.write_text(
+            json.dumps(
+                {
+                    "conversations": {
+                        s1: {
+                            "is_internal": False,
+                            "summary": {
+                                "ID": s1,
+                                "Title": "Fix Bot Hooks",
+                                "Preview": "fallback preview",
+                                "NumSteps": 12,
+                                "WorkspaceURIs": [f"file://{project.resolve()}"],
+                            },
+                        },
+                        s2: {
+                            "is_internal": False,
+                            "summary": {
+                                "ID": s2,
+                                "Title": "",
+                                "Preview": "Second session preview",
+                                "NumSteps": 4,
+                                "WorkspaceURIs": [f"file://{project.resolve()}"],
+                            },
+                        },
+                    }
+                }
+            )
+        )
+        monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+        monkeypatch.delenv("CCGRAM_ANTIGRAVITY_DATA_DIR", raising=False)
+
+        sessions = provider.discover_resumable_sessions(cwd=str(project))
+        by_id = {s.session_id: s for s in sessions}
+        assert set(by_id) == {s1, s2}
+        assert by_id[s1].summary == "Fix Bot Hooks"
+        assert by_id[s1].msg_count == 12
+        assert by_id[s2].summary == "Second session preview"
+
+        event = provider.discover_transcript(str(project), "herdr:w1")
+        assert event is not None
+        assert event.transcript_path.endswith("transcript_full.jsonl")
+
+    def test_parse_terminal_status_prompts_and_spinner(self):
+        provider = AntigravityProvider()
+
+        trust = provider.parse_terminal_status(
+            "Do you trust the contents of this project?\n"
+            "> Yes, I trust this folder\n"
+            "  No, exit\n"
+            "  ↑/↓ Navigate · enter Confirm\n"
+        )
+        assert trust is not None
+        assert trust.is_interactive is True
+        assert trust.ui_type == "TrustPrompt"
+
+        perm = provider.parse_terminal_status(
+            "Allow run_command?\n"
+            "↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\n"
+        )
+        assert perm is not None
+        assert perm.is_interactive is True
+        assert perm.ui_type == "PermissionPrompt"
+
+        question = provider.parse_terminal_status(
+            "Pick an option:\n↑/↓ Navigate · enter Select · esc Skip\n"
+        )
+        assert question is not None
+        assert question.is_interactive is True
+        assert question.ui_type == "AskUserQuestion"
+
+        spinner = provider.parse_terminal_status("⣾  Running command...\n> \n")
+        assert spinner is not None
+        assert spinner.is_interactive is False
+        assert spinner.display_label == "Running command..."
+
+        idle = provider.parse_terminal_status("Antigravity CLI 1.5.27\n> \n")
+        assert idle is None

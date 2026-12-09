@@ -63,6 +63,16 @@ TOOL_EMOJI: dict[str, str] = {
     "ripgrep": "\U0001f50e",
     "search": "\U0001f50e",
     "fetch": "\U0001f310",
+    # Antigravity CLI native names
+    "run_command": "\U0001f4bb",
+    "edit_file": "✏️",
+    "search_web": "\U0001f50e",
+    "invoke_subagent": "\U0001f916",
+    "update_steps": "\U0001f4cb",
+    "manage_task": "\U0001f4cb",
+    "schedule": "⏰",
+    "list_resources": "\U0001f4c2",
+    "read_resource": "\U0001f4d6",
     # MCP bare tool names (used after prefix stripping)
     "ask_question": "❓",
 }

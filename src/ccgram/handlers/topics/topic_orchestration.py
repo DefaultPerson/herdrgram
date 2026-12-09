@@ -644,6 +644,17 @@ async def _handle_new_window_locked(
         )
         return False
 
+    if target_user_id is None and target_chat_id is None:
+        # Lazy: topic_announce calls back into this module for the creation
+        # path it defers to; importing it here at module load closes that cycle.
+        from . import topic_announce
+
+        if topic_announce.on_demand_enabled() and (
+            topic_announce.has_announcement(event.window_id)
+            or topic_announce.is_dismissed(event.window_id)
+        ):
+            return False
+
     await _auto_detect_provider(event.window_id)
     await _seed_native_session(event.window_id)
 

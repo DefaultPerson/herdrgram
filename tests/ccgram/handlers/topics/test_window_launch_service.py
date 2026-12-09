@@ -724,3 +724,28 @@ class TestAcceptYoloConfirmation:
 
         assert accepted is False
         assert _keys(mux) == []
+
+    async def test_antigravity_trust_prompt_sends_only_enter_when_yes_is_selected(
+        self,
+    ) -> None:
+        agy_trust = (
+            "Do you trust the contents of this project?\n\n"
+            "> Yes, I trust this folder\n"
+            "  No, exit\n\n"
+            "  ↑/↓ Navigate · enter Confirm\n"
+        )
+        agy_ready = "      ▄▀▀▄        Antigravity CLI 1.5.27\n> \n"
+        with _confirmation_env(agy_trust, agy_ready) as mux:
+            accepted = await _accept_yolo_confirmation("@1", timeout=5.0)
+
+        assert accepted is True
+        assert _keys(mux) == ["Enter"]
+
+    async def test_antigravity_trusted_dir_exits_immediately(self) -> None:
+        agy_ready = "      ▄▀▀▄        Antigravity CLI 1.5.27\n> \n"
+        with _confirmation_env(agy_ready) as mux:
+            accepted = await _accept_yolo_confirmation("@1", timeout=5.0)
+
+        assert accepted is False
+        assert _keys(mux) == []
+        mux.capture_pane.assert_awaited_once()

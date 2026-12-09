@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING
 
 import structlog
@@ -221,6 +222,15 @@ PROMPT_BYPASS = "bypass permissions"
 # presence means the session is up and nothing is waiting to be confirmed.
 BYPASS_ACTIVE_MARKER = "⏵⏵ bypass permissions"
 
+# Prompt cursor characters placed before the currently selected confirmation option.
+_CONFIRM_CURSOR_RE = re.compile(
+    r"^\s*[>❯›]\s*(?:\d+\.\s*)?(?:yes,\s*i\s+(?:trust|accept)|i\s+accept)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+# Antigravity CLI draws its TUI prompt box (horizontal border + prompt) once past
+# the workspace-trust screen.
+_AGY_READY_BANNER_RE = re.compile(r"antigravity cli\s+\d+\.", re.IGNORECASE)
+
 # A version that chains two dialogs shows the second immediately after the
 # first. Waiting out the whole confirmation timeout for one that will never
 # come would add that timeout to every session creation.
@@ -256,17 +266,34 @@ def recognize_confirmation_prompt(text: str | None) -> str | None:
     return None
 
 
+def _confirmation_already_selected(text: str | None) -> bool:
+    """Return True when the affirmative option already holds the cursor."""
+    return bool(text and _CONFIRM_CURSOR_RE.search(text))
+
+
+def _is_session_ready_for_input(text: str | None) -> bool:
+    """Return True when the pane shows an active agent TUI with no pending dialog."""
+    if not text:
+        return False
+    lower = text.lower()
+    if BYPASS_ACTIVE_MARKER in lower:
+        return True
+    return bool(_AGY_READY_BANNER_RE.search(text))
+
+
 async def _accept_yolo_confirmation(
     window_id: str, *, timeout: float | None = None
 ) -> bool:
-    """Answer whatever Claude Code is blocking the new session behind.
+    """Answer whatever confirmation dialog blocks a newly launched YOLO session.
 
-    Sends Down+Enter, which moves off the refusal both dialogs select by
-    default. Each kind is answered at most once, so a screen still showing a
-    dialog we just answered cannot be answered twice, and a version that
-    chains the two is handled in one pass. Returns whether anything was
-    answered; nothing to answer is the normal case for a directory Claude
-    already trusts, and is not a failure.
+    Moves off the refusal with Down+Enter when the refusal is selected by
+    default (Claude Code), or sends Enter alone when the affirmative option
+    already holds the cursor (Antigravity CLI's ``> Yes, I trust this folder``).
+    Each kind is answered at most once, so a screen still showing a dialog we
+    just answered cannot be answered twice, and a version that chains the two
+    is handled in one pass. Returns whether anything was answered; nothing to
+    answer is the normal case for a directory already trusted, and is not a
+    failure.
     """
     loop = asyncio.get_running_loop()
     timeout = config.yolo_confirmation_timeout if timeout is None else timeout
@@ -277,15 +304,18 @@ async def _accept_yolo_confirmation(
         prompt = recognize_confirmation_prompt(text)
         if prompt is not None and prompt not in answered:
             await asyncio.sleep(0.3)
-            await tmux_manager.send_keys(window_id, "Down", enter=False, literal=False)
-            await asyncio.sleep(0.15)
+            if not _confirmation_already_selected(text):
+                await tmux_manager.send_keys(
+                    window_id, "Down", enter=False, literal=False
+                )
+                await asyncio.sleep(0.15)
             await tmux_manager.send_keys(window_id, "Enter", enter=False, literal=False)
             answered.add(prompt)
             logger.info("Accepted the %s confirmation for window %s", prompt, window_id)
             deadline = min(deadline, loop.time() + _CHAINED_PROMPT_GRACE_SECONDS)
             await asyncio.sleep(0.4)
             continue
-        if BYPASS_ACTIVE_MARKER in (text.lower() if text else ""):
+        if _is_session_ready_for_input(text):
             return bool(answered)
         await asyncio.sleep(0.5)
     if not answered:

@@ -14,7 +14,27 @@ from ccgram.providers.base import UUID_RE
 
 from .model import HookAdapter, JsonValue, NormalizedHookEvent, ProviderName
 
-_SAFE_PROVIDERS: tuple[ProviderName, ...] = ("claude", "pi", "codex", "gemini")
+_SAFE_PROVIDERS: tuple[ProviderName, ...] = (
+    "claude",
+    "pi",
+    "codex",
+    "gemini",
+    "antigravity",
+)
+
+# Event names emitted only by Antigravity — used by detect_provider_from_payload
+# when --provider is omitted.
+_ANTIGRAVITY_ONLY_EVENT_TYPES: tuple[str, ...] = (
+    "PreInvocation",
+    "PostInvocation",
+)
+
+_ANTIGRAVITY_TRANSCRIPT_MARKERS: tuple[str, ...] = (
+    "/.gemini/antigravity-cli/",
+    "/.antigravity/",
+    "/.config/antigravity/",
+    "/.local/share/antigravity/",
+)
 
 # Event names emitted only by Gemini — used by detect_provider_from_payload
 # to distinguish Gemini payloads when transcript path is absent. SessionStart,
@@ -294,6 +314,93 @@ class GeminiHookAdapter:
         )
 
 
+def _extract_antigravity_cwd(payload: dict[str, object]) -> str:
+    cwd = _str_field(payload, "cwd")
+    if not cwd:
+        workspaces = payload.get("workspacePaths")
+        if isinstance(workspaces, list):
+            cwd = next((w for w in workspaces if isinstance(w, str) and w), "")
+    return os.path.expanduser(cwd) if cwd.startswith("~") else cwd
+
+
+def _extract_antigravity_data(
+    event_name: str, payload: dict[str, object]
+) -> dict[str, JsonValue]:
+    if event_name == "Stop":
+        return {
+            "stop_reason": _str_field(payload, "terminationReason"),
+            "error": _str_field(payload, "error"),
+            "fully_idle": _bool_field(payload, "fullyIdle"),
+            "continuation_active": _bool_field(payload, "continuationActive"),
+        }
+    if event_name in {"PreInvocation", "PostInvocation"}:
+        return {
+            "invocation_num": _int_field(payload, "invocationNum"),
+            "initial_num_steps": _int_field(payload, "initialNumSteps"),
+        }
+    if event_name in {"PreToolUse", "PostToolUse"}:
+        tool_call = payload.get("toolCall")
+        if isinstance(tool_call, dict):
+            return {"tool_name": _str_field(tool_call, "name")}
+    return {}
+
+
+class AntigravityHookAdapter:
+    """Normalize Google Antigravity CLI (agy) hook payloads."""
+
+    provider_name: ProviderName = "antigravity"
+    event_types: tuple[str, ...] = (
+        "SessionStart",
+        "PreInvocation",
+        "PostInvocation",
+        "PreToolUse",
+        "PostToolUse",
+        "Stop",
+    )
+    # SessionStart registers brand-new sessions (and enables replay_from_start),
+    # PreInvocation catches resumed / already-running sessions where SessionStart
+    # does not fire, and Stop marks turn completion.
+    installable_events: tuple[str, ...] = (
+        "SessionStart",
+        "PreInvocation",
+        "Stop",
+    )
+
+    def normalize(self, payload: dict[str, object]) -> NormalizedHookEvent | None:
+        event_name = _str_field(payload, "hookEventName") or _str_field(
+            payload, "hook_event_name"
+        )
+        if event_name not in self.event_types:
+            return None
+        session_id = _str_field(payload, "conversationId") or _str_field(
+            payload, "session_id"
+        )
+        if not UUID_RE.match(session_id):
+            return None
+        # Subagents carry their own conversationId while rootConversationId
+        # names the primary session; never let a subagent overwrite the pane's
+        # primary session binding.
+        root_id = _str_field(payload, "rootConversationId")
+        if root_id and root_id != session_id:
+            return None
+
+        transcript_path = _str_field(payload, "transcriptPath") or _str_field(
+            payload, "transcript_path"
+        )
+        if transcript_path.startswith("~"):
+            transcript_path = os.path.expanduser(transcript_path)
+
+        return _event(
+            provider_name=self.provider_name,
+            native_event_name=event_name,
+            canonical_event_name=event_name,
+            session_id=session_id,
+            cwd=_extract_antigravity_cwd(payload),
+            transcript_path=transcript_path,
+            data=_extract_antigravity_data(event_name, payload),
+        )
+
+
 def _extract_claude_data(
     event_name: str, payload: dict[str, object]
 ) -> dict[str, JsonValue]:
@@ -341,6 +448,7 @@ _ADAPTERS: dict[ProviderName, HookAdapter] = {
     "pi": PiHookAdapter(),
     "codex": CodexHookAdapter(),
     "gemini": GeminiHookAdapter(),
+    "antigravity": AntigravityHookAdapter(),
 }
 
 
@@ -354,13 +462,24 @@ def get_hook_adapter(provider_name: str) -> HookAdapter | None:
 def detect_provider_from_payload(payload: dict[str, object]) -> ProviderName | None:
     """Best-effort provider detection when installed hook lacks --provider."""
     explicit = _str_field(payload, "provider_name")
-    transcript_path = _str_field(payload, "transcript_path")
-    event_name = _str_field(payload, "hook_event_name")
+    transcript_path = _str_field(payload, "transcript_path") or _str_field(
+        payload, "transcriptPath"
+    )
+    event_name = _str_field(payload, "hook_event_name") or _str_field(
+        payload, "hookEventName"
+    )
     session_id = _str_field(payload, "session_id")
+    conversation_id = _str_field(payload, "conversationId")
 
     provider: ProviderName | None = None
     if explicit in _SAFE_PROVIDERS:
         provider = cast(ProviderName, explicit)
+    elif (
+        any(marker in transcript_path for marker in _ANTIGRAVITY_TRANSCRIPT_MARKERS)
+        or bool(conversation_id)
+        or event_name in _ANTIGRAVITY_ONLY_EVENT_TYPES
+    ):
+        provider = "antigravity"
     elif "/.codex/" in transcript_path:
         provider = "codex"
     elif "/.gemini/" in transcript_path:

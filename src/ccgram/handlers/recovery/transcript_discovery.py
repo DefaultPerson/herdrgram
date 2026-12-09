@@ -42,7 +42,10 @@ logger = structlog.get_logger()
 
 
 def _session_id_already_bound(session_id: str, window_id: str) -> bool:
-    """Return True if another currently bound window already uses ``session_id``."""
+    """Return True if another window already tracks or binds ``session_id``."""
+    if identity_state.is_session_id_claimed_by_other_window(session_id, window_id):
+        return True
+
     # Lazy: thread_router may not be installed in some test paths; fail open
     # if it isn't available so discovery can still continue with this window.
     from ...thread_router import thread_router
@@ -83,8 +86,30 @@ def _find_codex_transcript(session_id: str, cwd: str) -> Path | None:
     return None
 
 
+def _find_antigravity_transcript(session_id: str, cwd: str) -> Path | None:
+    """Resolve the Antigravity transcript for an exact conversation id."""
+    del cwd
+    # Lazy: provider imports can reach this recovery module.
+    from ...providers.antigravity import (
+        _conversation_transcript,
+        get_antigravity_brain_dirs,
+    )
+
+    # Lazy: provider imports can reach this recovery module.
+    from ...providers.base import RESUME_ID_RE
+
+    if not RESUME_ID_RE.fullmatch(session_id):
+        return None
+    for brain_dir in get_antigravity_brain_dirs():
+        path = _conversation_transcript(brain_dir, session_id)
+        if path.is_file():
+            return path
+    return None
+
+
 # Resolve an exact native identity, never a recent session sharing its cwd.
 _NATIVE_SEED_TRANSCRIPTS: dict[str, Callable[[str, str], Path | None]] = {
+    "antigravity": _find_antigravity_transcript,
     "claude": session_query.build_claude_transcript_path,
     "codex": _find_codex_transcript,
 }
@@ -296,6 +321,15 @@ def _resolve_providers_to_try(
     if identity.provider_name:
         provider = get_provider_for_window(window_id, identity.provider_name)
         if provider.capabilities.chat_first_command_path:
+            return []
+        # A hookful provider that creates its session only on the first prompt
+        # (Antigravity, Codex) has no transcript while sitting at an empty
+        # prompt; cwd-scanning would bind it to another live or past session in
+        # the same workspace and mix conversations.
+        if (
+            provider.capabilities.supports_hook is True
+            and provider.capabilities.names_session_on_first_prompt is True
+        ):
             return []
         return [(provider.capabilities.name, provider)]
 

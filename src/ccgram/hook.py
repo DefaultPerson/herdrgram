@@ -86,7 +86,17 @@ _ASYNC_EVENTS: frozenset[str] = frozenset(
         "TaskCompleted",
     }
 )
-_KNOWN_HOOK_PROVIDERS: frozenset[str] = frozenset({"claude", "pi", "codex", "gemini"})
+_KNOWN_HOOK_PROVIDERS: frozenset[str] = frozenset(
+    {"claude", "pi", "codex", "gemini", "antigravity"}
+)
+_HERDR_AGENT_ALIASES: dict[str, str] = {"agy": "antigravity"}
+
+
+def _normalize_herdr_agent(agent: object) -> str | None:
+    """Map Herdr's agent label (e.g. ``agy``) to ccgram's canonical provider name."""
+    if not isinstance(agent, str) or not agent:
+        return None
+    return _HERDR_AGENT_ALIASES.get(agent, agent)
 
 
 def _installable_events_for(provider_name: str) -> tuple[str, ...]:
@@ -102,6 +112,9 @@ def _installable_events_for(provider_name: str) -> tuple[str, ...]:
 # without a churny import migration.
 _CODEX_HOOK_EVENTS: tuple[str, ...] = _installable_events_for("codex")
 _GEMINI_HOOK_EVENTS: tuple[str, ...] = _installable_events_for("gemini")
+_ANTIGRAVITY_HOOK_EVENTS: tuple[str, ...] = _installable_events_for("antigravity")
+_ANTIGRAVITY_HOOK_GROUP = "ccgram-session-tracker"
+_ANTIGRAVITY_HOOK_TIMEOUT_SECONDS = 5
 
 
 def _codex_hooks_file() -> Path:
@@ -117,6 +130,11 @@ def _codex_config_file() -> Path:
 def _gemini_settings_file() -> Path:
     """Return the user-level Gemini settings.json path."""
     return Path.home() / ".gemini" / "settings.json"
+
+
+def _antigravity_hooks_file() -> Path:
+    """Return the user-level Antigravity CLI hooks.json path."""
+    return Path.home() / ".gemini" / "config" / "hooks.json"
 
 
 def _current_hook_command(provider_name: str = "claude") -> str:
@@ -415,6 +433,210 @@ def _install_gemini_hook() -> int:
     )
 
 
+def _iter_antigravity_event_handlers(
+    hooks_doc: dict[str, Any], event_type: str
+) -> list[dict[str, Any]]:
+    """Return every command-hook dict registered under *event_type* across groups.
+
+    Antigravity ``hooks.json`` maps named hook groups at top level to event
+    arrays. ``SessionStart``, ``PreInvocation``, ``PostInvocation``, and
+    ``Stop`` store handler objects directly in the array, while tool events
+    wrap them inside ``{"matcher": ..., "hooks": [...]}`` blocks; scan both.
+    """
+    handlers: list[dict[str, Any]] = []
+    for group in hooks_doc.values():
+        if not isinstance(group, dict):
+            continue
+        entries = group.get(event_type)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            inner = entry.get("hooks")
+            if isinstance(inner, list):
+                handlers.extend(h for h in inner if isinstance(h, dict))
+            elif "command" in entry:
+                handlers.append(entry)
+    return handlers
+
+
+def _antigravity_hook_events_status(hooks_doc: dict[str, Any]) -> dict[str, bool]:
+    """Return per-event installation status for Antigravity hooks.json."""
+    predicate = _json_hook_command_predicate("antigravity")
+    return {
+        event_type: any(
+            predicate(h.get("command", ""))
+            for h in _iter_antigravity_event_handlers(hooks_doc, event_type)
+        )
+        for event_type in _ANTIGRAVITY_HOOK_EVENTS
+    }
+
+
+def _install_antigravity_hook() -> int:
+    """Install user-level Antigravity CLI hooks into ~/.gemini/config/hooks.json."""
+    path = _antigravity_hooks_file()
+    hooks_doc = _load_json_settings(path)
+    if hooks_doc is None:
+        return 1
+
+    group = hooks_doc.get(_ANTIGRAVITY_HOOK_GROUP)
+    if group is None:
+        group = {}
+        hooks_doc[_ANTIGRAVITY_HOOK_GROUP] = group
+    elif not isinstance(group, dict):
+        print(
+            f"Error reading {path}: {_ANTIGRAVITY_HOOK_GROUP} must be an object",
+            file=sys.stderr,
+        )
+        return 1
+
+    predicate = _json_hook_command_predicate("antigravity")
+    hook_command = _current_hook_command("antigravity")
+    installed_count = 0
+    already_count = 0
+
+    for event_type in _ANTIGRAVITY_HOOK_EVENTS:
+        matching = [
+            h
+            for h in _iter_antigravity_event_handlers(hooks_doc, event_type)
+            if predicate(h.get("command", ""))
+        ]
+        if matching:
+            for handler in matching:
+                handler["command"] = hook_command
+                handler["timeout"] = _ANTIGRAVITY_HOOK_TIMEOUT_SECONDS
+            already_count += 1
+            continue
+        event_entries = group.setdefault(event_type, [])
+        if not isinstance(event_entries, list):
+            print(
+                f"Error reading {path}: {_ANTIGRAVITY_HOOK_GROUP}.{event_type} "
+                "must be an array",
+                file=sys.stderr,
+            )
+            return 1
+        event_entries.append(
+            {
+                "type": "command",
+                "command": hook_command,
+                "timeout": _ANTIGRAVITY_HOOK_TIMEOUT_SECONDS,
+            }
+        )
+        installed_count += 1
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        # Lazy: utils brings in subprocess + structlog at import time; keep
+        # `ccgram --help` fast and load only on hook-install.
+        from .utils import atomic_write_json
+
+        atomic_write_json(path, hooks_doc)
+    except OSError as e:
+        print(f"Error writing {path}: {e}", file=sys.stderr)
+        return 1
+    print(
+        f"antigravity hooks installed in {path}: "
+        f"{installed_count} new, {already_count} already present"
+    )
+    return 0
+
+
+def _prune_antigravity_event_entries(
+    entries: list[Any], predicate: Callable[[str], bool]
+) -> tuple[list[Any], int]:
+    kept: list[Any] = []
+    removed = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            kept.append(entry)
+            continue
+        inner = entry.get("hooks")
+        if isinstance(inner, list):
+            kept_inner = [
+                h
+                for h in inner
+                if not (isinstance(h, dict) and predicate(h.get("command", "")))
+            ]
+            removed += len(inner) - len(kept_inner)
+            if kept_inner:
+                entry["hooks"] = kept_inner
+                kept.append(entry)
+        elif predicate(entry.get("command", "")):
+            removed += 1
+        else:
+            kept.append(entry)
+    return kept, removed
+
+
+def _uninstall_antigravity_hook() -> int:
+    """Remove ccgram Antigravity hooks from ~/.gemini/config/hooks.json."""
+    path = _antigravity_hooks_file()
+    hooks_doc = _load_json_settings(path)
+    if hooks_doc is None:
+        return 1
+    if not hooks_doc:
+        print(f"No {path} found — nothing to uninstall.")
+        return 0
+
+    predicate = _json_hook_command_predicate("antigravity")
+    removed = 0
+    for group_name in list(hooks_doc):
+        group = hooks_doc[group_name]
+        if not isinstance(group, dict):
+            continue
+        for event_type in list(group):
+            entries = group[event_type]
+            if not isinstance(entries, list):
+                continue
+            kept_entries, count = _prune_antigravity_event_entries(entries, predicate)
+            removed += count
+            if kept_entries:
+                group[event_type] = kept_entries
+            else:
+                del group[event_type]
+        if group_name == _ANTIGRAVITY_HOOK_GROUP and not group:
+            del hooks_doc[group_name]
+
+    if removed == 0:
+        print(f"No antigravity hooks found in {path} — nothing to remove.")
+        return 0
+
+    try:
+        # Lazy: same rationale as _install_antigravity_hook.
+        from .utils import atomic_write_json
+
+        atomic_write_json(path, hooks_doc)
+    except OSError as e:
+        print(f"Error writing {path}: {e}", file=sys.stderr)
+        return 1
+    print(f"antigravity hooks removed from {path}: {removed}")
+    return 0
+
+
+def _antigravity_hook_status() -> int:
+    """Print Antigravity hooks.json installation status."""
+    path = _antigravity_hooks_file()
+    hooks_doc = _load_json_settings(path)
+    if hooks_doc is None:
+        return 1
+    if not hooks_doc:
+        print(f"Not installed ({path} does not exist)")
+        return 1
+    statuses = _antigravity_hook_events_status(hooks_doc)
+    for event_type, installed in statuses.items():
+        status_str = "installed" if installed else "MISSING"
+        print(f"  {event_type}: {status_str}")
+    if all(statuses.values()):
+        print("All hooks installed")
+        return 0
+    missing = [
+        event_type for event_type, installed in statuses.items() if not installed
+    ]
+    print(f"Missing hooks: {', '.join(missing)}")
+    return 1
+
+
 def _uninstall_json_hooks(path: Path, provider_name: str) -> int:
     """Remove provider-specific ccgram hooks from a JSON settings file."""
     settings = _load_json_settings(path)
@@ -487,7 +709,7 @@ def _json_hook_status(path: Path, provider_name: str, events: tuple[str, ...]) -
     return 1
 
 
-def _install_hook(provider_name: str = "claude") -> int:  # noqa: PLR0912
+def _install_hook(provider_name: str = "claude") -> int:  # noqa: PLR0911, PLR0912
     """Install ccgram hooks for all event types into provider settings.
 
     Returns 0 on success, 1 on error.
@@ -497,6 +719,8 @@ def _install_hook(provider_name: str = "claude") -> int:  # noqa: PLR0912
             return _install_codex_hook()
         case "gemini":
             return _install_gemini_hook()
+        case "antigravity":
+            return _install_antigravity_hook()
         case "pi":
             print(
                 "Pi hooks are provided by the hook-runner extension; nothing to install."
@@ -599,6 +823,8 @@ def _uninstall_hook(provider_name: str = "claude") -> int:  # noqa: PLR0911
             return _uninstall_json_hooks(_codex_hooks_file(), "codex")
         case "gemini":
             return _uninstall_json_hooks(_gemini_settings_file(), "gemini")
+        case "antigravity":
+            return _uninstall_antigravity_hook()
         case "pi":
             print(
                 "Pi hooks are managed by the hook-runner extension; nothing to uninstall."
@@ -677,6 +903,8 @@ def _hook_status(provider_name: str = "claude") -> int:  # noqa: PLR0911
             return _json_hook_status(
                 _gemini_settings_file(), "gemini", _GEMINI_HOOK_EVENTS
             )
+        case "antigravity":
+            return _antigravity_hook_status()
         case "pi":
             print("Pi hook status depends on the hook-runner extension.")
             print(
@@ -758,7 +986,7 @@ def _resolve_herdr_target_id(
     session_agent = (
         agent_session.get("agent") if isinstance(agent_session, dict) else None
     )
-    live_agent = (
+    live_agent = _normalize_herdr_agent(
         session_agent if isinstance(session_agent, str) else record.get("agent")
     )
     if (
@@ -987,6 +1215,80 @@ def _is_nested_session(pane_tty: str) -> bool:
     if owner_info is None:
         return False
     return _closest_claude_ancestor(snapshot, owner_info[0]) is not None
+
+
+_ANTIGRAVITY_NON_INTERACTIVE_FLAGS: frozenset[str] = frozenset(
+    {"-p", "--print", "--prompt"}
+)
+_ANTIGRAVITY_NON_INTERACTIVE_PREFIXES: tuple[str, ...] = (
+    "-p=",
+    "--print=",
+    "--prompt=",
+)
+_ANTIGRAVITY_AGENT_BINARIES: frozenset[str] = frozenset({"agy", "antigravity"})
+_OTHER_AGENT_BINARIES: frozenset[str] = frozenset({"claude", "codex", "gemini", "pi"})
+
+
+def _read_proc_ancestry(start_pid: int) -> list[list[str]]:
+    """Read Linux ``/proc`` parent argv chains without spawning subprocesses."""
+    chain: list[list[str]] = []
+    cur = start_pid
+    visited: set[int] = set()
+    for _ in range(40):
+        if cur <= 1 or cur in visited:
+            break
+        visited.add(cur)
+        try:
+            raw_cmd = Path(f"/proc/{cur}/cmdline").read_bytes()
+            stat_text = Path(f"/proc/{cur}/stat").read_text(
+                encoding="utf-8", errors="replace"
+            )
+        except OSError:
+            break
+        args = [tok.decode("utf-8", "replace") for tok in raw_cmd.split(b"\0") if tok]
+        chain.append(args)
+        try:
+            ppid = int(stat_text.rsplit(")", 1)[1].split()[1])
+        except IndexError, ValueError:
+            break
+        cur = ppid
+    return chain
+
+
+def _is_non_interactive_or_nested_antigravity() -> bool:
+    """Return True when an Antigravity hook comes from ``agy -p`` or a nested agent.
+
+    Fails open (False) when ``/proc`` is unavailable or when no ``agy`` process
+    appears in the ancestry chain (e.g. unit tests invoking ``hook_main``).
+    """
+    chain = _read_proc_ancestry(os.getpid())
+    agy_index: int | None = None
+    for idx, args in enumerate(chain):
+        if not args:
+            continue
+        base = os.path.basename(args[0]).lower()
+        if base in _ANTIGRAVITY_AGENT_BINARIES:
+            agy_index = idx
+            break
+    if agy_index is None:
+        return False
+
+    agy_args = chain[agy_index][1:]
+    for tok in agy_args:
+        if (
+            tok in _ANTIGRAVITY_NON_INTERACTIVE_FLAGS
+            or tok.startswith(_ANTIGRAVITY_NON_INTERACTIVE_PREFIXES)
+            or tok == "acp"
+        ):
+            return True
+
+    for args in chain[agy_index + 1 :]:
+        if not args:
+            continue
+        base = os.path.basename(args[0]).lower()
+        if base in _ANTIGRAVITY_AGENT_BINARIES or base in _OTHER_AGENT_BINARIES:
+            return True
+    return False
 
 
 def _write_event(
@@ -1232,7 +1534,7 @@ def _refresh_session_map_if_stale(
     reserve offset zero before consuming the marker.
     """
     existing = _read_session_map_entry(session_window_key)
-    if not existing and provider_name != "pi":
+    if not existing and provider_name not in {"pi", "antigravity"}:
         return
     cwd = payload_cwd or existing.get("cwd", "")
     transcript_path = _resolve_transcript_path(
@@ -1305,6 +1607,14 @@ def _provider_from_pane_tty(pane_tty: str) -> ProviderName | None:
     except subprocess.TimeoutExpired, OSError:
         return None
     text = result.stdout.lower()
+    tokens = text.split()
+    if any(
+        tok in {"agy", "antigravity"}
+        or tok.endswith(("/agy", "/antigravity"))
+        or "antigravity-cli" in tok
+        for tok in tokens
+    ):
+        return "antigravity"
     if "gemini" in text:
         return "gemini"
     if "codex" in text:
@@ -1420,7 +1730,9 @@ def _provider_from_herdr_pane() -> tuple[ProviderName | None, str, str | None]:
     record = matches[0]
     session = record.get("agent_session")
     session_agent = session.get("agent") if isinstance(session, dict) else None
-    agent = session_agent if isinstance(session_agent, str) else record.get("agent")
+    agent = _normalize_herdr_agent(
+        session_agent if isinstance(session_agent, str) else record.get("agent")
+    )
     provider = cast(ProviderName, agent) if agent in _KNOWN_HOOK_PROVIDERS else None
     transcript_path = ""
     if (
@@ -1458,7 +1770,11 @@ def _hook_event_is_actionable(
 ) -> bool:
     """Validate event support before persisting deferred Pi recovery state."""
     event = normalized.canonical_event_name
-    if event not in _HOOK_EVENT_TYPES and event not in {"PreCompact", "PostCompact"}:
+    if event not in _HOOK_EVENT_TYPES and event not in {
+        "PreCompact",
+        "PostCompact",
+        "PreInvocation",
+    }:
         logger.debug("Ignoring unhandled event: %s", event)
         return False
     if (
@@ -1478,21 +1794,10 @@ def _hook_event_is_actionable(
     return True
 
 
-def _process_hook_stdin(
-    provider_name: str | None = None,
-) -> NormalizedHookEvent | None:
-    """Process an agent hook event from stdin."""
-    logger.debug("Processing hook event from stdin")
-    try:
-        raw_payload = json.load(sys.stdin)
-    except (json.JSONDecodeError, ValueError) as e:
-        logger.warning("Failed to parse stdin JSON: %s", e)
-        return None
-    if not isinstance(raw_payload, dict):
-        logger.warning("Hook stdin JSON must be an object")
-        return None
-    payload: dict[str, object] = raw_payload
-
+def _resolve_hook_provider_context(
+    payload: dict[str, object], provider_name: str | None
+) -> tuple[str, ProviderName | None, str, str | None, bool]:
+    """Infer provider, optional Herdr snapshot metadata, and tty fallback."""
     payload_provider = detect_provider_from_payload(payload)
     if provider_name and payload_provider and payload_provider != provider_name:
         logger.warning(
@@ -1501,7 +1806,7 @@ def _process_hook_stdin(
             payload_provider,
             provider_name,
         )
-    detected_provider = provider_name or payload_provider
+    detected_provider: str | None = provider_name or payload_provider
     herdr_provider: ProviderName | None = None
     herdr_transcript_path = ""
     herdr_target_id: str | None = None
@@ -1509,7 +1814,11 @@ def _process_hook_stdin(
     # Pi's hook-runner omits provider metadata and transcript_path. Do not use
     # the live Herdr provider to reinterpret a nested Claude hook that carries
     # its own Claude transcript path.
-    if not payload.get("transcript_path") and detected_provider in {None, "pi"}:
+    if (
+        not payload.get("transcript_path")
+        and not payload.get("transcriptPath")
+        and detected_provider in {None, "pi"}
+    ):
         use_herdr_snapshot = bool(
             os.environ.get("HERDR_WORKSPACE_ID") and os.environ.get("HERDR_PANE_ID")
         )
@@ -1522,8 +1831,49 @@ def _process_hook_stdin(
         identity = resolve_self_identity(os.environ, tmux_query=_resolve_window_id)
         if identity:
             detected_provider = _provider_from_pane_tty(identity.pane_tty)
-    if detected_provider is None:
-        detected_provider = "claude"
+    return (
+        detected_provider or "claude",
+        herdr_provider,
+        herdr_transcript_path,
+        herdr_target_id,
+        use_herdr_snapshot,
+    )
+
+
+def _process_hook_stdin(  # noqa: PLR0911
+    provider_name: str | None = None,
+    *,
+    raw_event_out: list[str] | None = None,
+) -> NormalizedHookEvent | None:
+    """Process an agent hook event from stdin."""
+    logger.debug("Processing hook event from stdin")
+    try:
+        raw_payload = json.load(sys.stdin)
+    except (json.JSONDecodeError, ValueError) as e:
+        logger.warning("Failed to parse stdin JSON: %s", e)
+        return None
+    if not isinstance(raw_payload, dict):
+        logger.warning("Hook stdin JSON must be an object")
+        return None
+    payload: dict[str, object] = raw_payload
+    if raw_event_out is not None:
+        raw_ev = payload.get("hookEventName") or payload.get("hook_event_name")
+        if isinstance(raw_ev, str) and raw_ev:
+            raw_event_out.append(raw_ev)
+
+    (
+        detected_provider,
+        herdr_provider,
+        herdr_transcript_path,
+        herdr_target_id,
+        use_herdr_snapshot,
+    ) = _resolve_hook_provider_context(payload, provider_name)
+    if (
+        detected_provider == "antigravity"
+        and _is_non_interactive_or_nested_antigravity()
+    ):
+        logger.info("Skipping Antigravity hook from non-interactive or nested process")
+        return None
 
     adapter = _hook_adapter_for_context(detected_provider, herdr_provider)
     if adapter is None:
@@ -1573,7 +1923,7 @@ def _process_hook_stdin(
             transcript_path,
             tmux_session_name,
             detected_provider,
-            replay_from_start=detected_provider == "pi",
+            replay_from_start=detected_provider in {"pi", "antigravity"},
         )
         data = dict(normalized.data)
         data.update(
@@ -1598,6 +1948,8 @@ def _process_hook_stdin(
             else herdr_transcript_path
         ),
     )
+    if event == "PreInvocation":
+        return normalized
     _write_event(event, normalized.session_id, session_window_key, normalized.data)
     return normalized
 
@@ -1647,10 +1999,24 @@ def hook_main(
     # keeps the explicit flag to surface the mismatch warning when payload
     # heuristics disagree). The CLI default also resolves to "claude", so the
     # None path covers the common case of an unannotated hook command.
+    raw_events: list[str] = []
     normalized = _process_hook_stdin(
-        provider_name if provider_name != "claude" else None
+        provider_name if provider_name != "claude" else None,
+        raw_event_out=raw_events,
     )
-    if (
+    if provider_name == "antigravity" or (
+        normalized and normalized.provider_name == "antigravity"
+    ):
+        event_name = (
+            normalized.canonical_event_name
+            if normalized is not None
+            else (raw_events[0] if raw_events else "")
+        )
+        if event_name == "Stop":
+            print('{"decision":"allow"}')
+        else:
+            print("{}")
+    elif (
         normalized
         and normalized.provider_name == "codex"
         and (normalized.canonical_event_name == "Stop")

@@ -2138,28 +2138,70 @@ async def test_a_malformed_sessionless_agent_marks_the_listing_unknown(agent) ->
 
 
 async def test_an_unrecognised_sessionless_agent_does_not_blank_the_listing() -> None:
-    """Antigravity is the live case, and it is not a transient.
-
-    It is a supported provider, excluded from the terminal-fallback set, and
-    documented to stay sessionless until its first prompt creates a
-    conversation. Counting it as a gap would make reconciliation unknown for
-    every topic while one sits idle, which never resolves on its own.
-    """
-    idle_antigravity = {
+    """An unsupported agent without a composite must not turn liveness unknown."""
+    idle_unsupported = {
         "terminal_id": "term-x",
         "pane_id": "w9:p9",
         "tab_id": "w9:t9",
         "workspace_id": "w9",
-        "agent": "antigravity",
+        "agent": "cursor",
     }
     bound = _agent(pane_id="w2:p1", tab_id="w2:t1", value="session-a")
 
     windows = await _manager(
-        _live_fake(idle_antigravity, bound)
+        _live_fake(idle_unsupported, bound)
     ).list_windows_for_reconciliation()
 
     assert windows is not None, "an unaddressable agent is not an unaccountable gap"
     assert [w.window_id for w in windows] == [_target("session-a")]
+
+
+@pytest.mark.parametrize("agent_label", ["agy", "antigravity"])
+async def test_sessionless_antigravity_is_adoptable_even_when_native_session_required(
+    monkeypatch, agent_label: str
+) -> None:
+    """Herdr has no native agent_session integration for agy/antigravity.
+
+    Its terminal-derived target is its sole live identity, so
+    CCGRAM_HERDR_REQUIRE_NATIVE_SESSION must not withhold it from adoption.
+    """
+    monkeypatch.setattr(
+        "ccgram.multiplexer.herdr.config.herdr_require_native_session", True
+    )
+    live_agy = {
+        "terminal_id": "term-agy-1",
+        "pane_id": "w11:pR",
+        "tab_id": "w11:tR",
+        "workspace_id": "w11",
+        "cwd": "/home/def/projects/misc",
+        "agent": agent_label,
+        "agent_status": "idle",
+    }
+
+    windows = await _manager(_live_fake(live_agy)).list_windows()
+
+    assert len(windows) == 1
+    assert windows[0].pane_current_command == agent_label
+    assert windows[0].topic_eligible is True
+    assert windows[0].cwd == "/home/def/projects/misc"
+
+
+async def test_herdr_normalizes_agy_native_agent_to_antigravity() -> None:
+    """If Herdr ever publishes an agent_session for agy, native_agent is canonical."""
+    named_agy = _agent(
+        pane_id="w11:pR",
+        tab_id="w11:tR",
+        workspace_id="w11",
+        agent="agy",
+        source="herdr:agy",
+        value="e3f44faf-cb22-42d8-abd1-7004f761a2a3",
+    )
+
+    windows = await _manager(_live_fake(named_agy)).list_windows()
+
+    assert len(windows) == 1
+    assert windows[0].native_session_id == "e3f44faf-cb22-42d8-abd1-7004f761a2a3"
+    assert windows[0].native_agent == "antigravity"
 
 
 # ── topic label style (CCGRAM_HERDR_TOPIC_LABEL) ───────────────────────

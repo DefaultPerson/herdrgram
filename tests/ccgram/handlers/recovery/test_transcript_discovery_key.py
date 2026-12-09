@@ -303,3 +303,117 @@ class TestBootstrapIdentity:
 
         spy.assert_not_called()
         assert result is True
+
+
+class TestFirstPromptHookfulSessionIsolation:
+    """Prevent empty first-prompt tabs from stealing sibling sessions in the same cwd."""
+
+    def test_resolve_providers_skips_cwd_scan_for_first_prompt_hookful_provider(
+        self,
+    ) -> None:
+        from ccgram.handlers.recovery.transcript_discovery import (
+            _resolve_providers_to_try,
+        )
+
+        antigravity_identity = identity_state.IdentityProjection(
+            window_id="w-empty",
+            cwd="/home/user/projects/store",
+            session_id="",
+            transcript_path=None,
+            provider_name="antigravity",
+            window_name="8",
+            approval_mode="normal",
+        )
+        assert (
+            _resolve_providers_to_try(
+                "w-empty",
+                antigravity_identity,
+                _window_ref(
+                    window_id="w-empty",
+                    cwd="/home/user/projects/store",
+                    pane_current_command="agy",
+                ),
+            )
+            == []
+        )
+
+    def test_session_id_claimed_by_unbound_window_state_is_treated_as_bound(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from ccgram.handlers.recovery.transcript_discovery import (
+            _session_id_already_bound,
+        )
+
+        sibling = MagicMock(session_id="aad87d95-2cd7-4ebd-824c-0fc37cbd69a3")
+        mock_ws = MagicMock()
+        mock_ws.window_states = {"w-sibling": sibling}
+        monkeypatch.setattr(
+            "ccgram.window_state_ports.identity_state.window_store", mock_ws
+        )
+
+        assert (
+            _session_id_already_bound("aad87d95-2cd7-4ebd-824c-0fc37cbd69a3", "w-new")
+            is True
+        )
+        assert (
+            _session_id_already_bound(
+                "aad87d95-2cd7-4ebd-824c-0fc37cbd69a3", "w-sibling"
+            )
+            is False
+        )
+
+    def test_prefer_existing_primary_does_not_trap_replay_from_start_or_shared_sid(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from ccgram.session_map import _prefer_existing_primary
+
+        stolen = tmp_path / "stolen.jsonl"
+        stolen.write_text('{"type":"USER_INPUT"}\n')
+        real = tmp_path / "real.jsonl"
+        real.write_text('{"type":"USER_INPUT"}\n')
+
+        mock_ws = MagicMock()
+        mock_ws.window_states = {
+            "w-new": MagicMock(
+                session_id="aad87d95",
+                cwd=str(tmp_path),
+                window_name="8",
+                transcript_path=str(stolen),
+                provider_name="antigravity",
+            ),
+            "w-sibling": MagicMock(
+                session_id="aad87d95",
+                cwd=str(tmp_path),
+                window_name="support-agy",
+                transcript_path=str(stolen),
+                provider_name="antigravity",
+            ),
+        }
+        monkeypatch.setattr(
+            "ccgram.window_state_store.is_window_store_wired", lambda: True
+        )
+        monkeypatch.setattr("ccgram.window_state_store.window_store", mock_ws)
+
+        # Explicit new-session SessionStart (replay_from_start=True) must win
+        assert (
+            _prefer_existing_primary(
+                "w-new",
+                {
+                    "session_id": "f6a86520",
+                    "transcript_path": str(real),
+                    "replay_from_start": True,
+                },
+            )
+            is None
+        )
+        # Even without replay_from_start, a stolen/shared session_id must not be preserved
+        assert (
+            _prefer_existing_primary(
+                "w-new",
+                {
+                    "session_id": "f6a86520",
+                    "transcript_path": str(real),
+                },
+            )
+            is None
+        )

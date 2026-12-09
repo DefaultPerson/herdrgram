@@ -41,9 +41,15 @@ def test_record_assembler_uses_guarded_terminal_fallback() -> None:
     # creation waits on drift from the id a named record declares superseded.
     assert source.count("def terminal_fallback_composite(") == 1
     assert 'HerdrSessionComposite("herdr", agent, "terminal", terminal_id)' in source
-    assert (
-        '_TERMINAL_FALLBACK_AGENTS = frozenset({"claude", "codex", "gemini"})' in source
-    )
+    from ccgram.multiplexer.herdr import _TERMINAL_FALLBACK_AGENTS
+
+    assert set(_TERMINAL_FALLBACK_AGENTS) == {
+        "claude",
+        "codex",
+        "gemini",
+        "agy",
+        "antigravity",
+    }
 
 
 def test_persisted_target_predicate_uses_the_shared_exact_validator() -> None:

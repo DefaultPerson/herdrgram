@@ -216,9 +216,11 @@ def _resolve_hook_check_config(
     """
     # Lazy: hook helpers reach back into bot wiring; defer until doctor runs
     from .hook import (
+        _ANTIGRAVITY_HOOK_EVENTS,
         _CODEX_HOOK_EVENTS,
         _GEMINI_HOOK_EVENTS,
         _HOOK_EVENT_TYPES,
+        _antigravity_hooks_file,
         _claude_settings_file,
         _codex_hooks_file,
         _gemini_settings_file,
@@ -236,6 +238,12 @@ def _resolve_hook_check_config(
             _gemini_settings_file(),
             _GEMINI_HOOK_EVENTS,
             _json_hook_command_predicate("gemini"),
+        )
+    if provider_name == "antigravity":
+        return (
+            _antigravity_hooks_file(),
+            _ANTIGRAVITY_HOOK_EVENTS,
+            _json_hook_command_predicate("antigravity"),
         )
     if provider_name == "claude":
         return _claude_settings_file(), _HOOK_EVENT_TYPES, None
@@ -281,7 +289,12 @@ def _check_hooks(provider_name: str = "claude") -> tuple[str, str, dict[str, boo
     except (json.JSONDecodeError, OSError):  # fmt: skip
         return _FAIL, "hooks not installed (settings.json unreadable)", all_missing
 
-    if predicate is None:
+    if provider_name == "antigravity":
+        # Lazy: antigravity uses named top-level hook groups in hooks.json
+        from .hook import _antigravity_hook_events_status
+
+        event_status = _antigravity_hook_events_status(settings)
+    elif predicate is None:
         # Lazy: claude uses its own settings.json scanner
         from .hook import get_installed_events
 
