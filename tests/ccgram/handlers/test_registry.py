@@ -62,10 +62,10 @@ def test_register_all_registers_all_handler_kinds():
     assert by_kind.get(CommandHandler) == len(COMMAND_NAMES)
     assert by_kind.get(CallbackQueryHandler) == 1
     assert by_kind.get(InlineQueryHandler) == 1
-    # 10 MessageHandlers: command trace, FORUM_TOPIC_CLOSED, FORUM_TOPIC_EDITED,
-    # PINNED_MESSAGE, COMMAND fallback, TEXT, PHOTO, Document.ALL, VOICE,
-    # catch-all unsupported.
-    assert by_kind.get(MessageHandler) == 10
+    # 11 MessageHandlers: command trace, FORUM_TOPIC_CLOSED, FORUM_TOPIC_EDITED,
+    # PINNED_MESSAGE, COMMAND fallback, TEXT, PHOTO, Document.ALL, audio and
+    # video, VOICE, catch-all unsupported.
+    assert by_kind.get(MessageHandler) == 11
 
 
 def test_only_the_voice_handler_runs_beside_other_updates():

@@ -6,8 +6,8 @@ no natural feature subpackage:
 - ``inline_query_handler`` echoes the user's typed text as a sendable
   inline result so any client can dispatch a queued message even when
   not yet inside a topic.
-- ``unsupported_content_handler`` replies to media types the bot does
-  not consume (stickers, video, etc.) with an actionable hint.
+- ``unsupported_content_handler`` replies to message types the bot does
+  not consume (stickers, polls, etc.) with an actionable hint.
 """
 
 from __future__ import annotations
@@ -55,18 +55,15 @@ async def unsupported_content_handler(
     update: Update,
     _context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
-    """Reply to non-text messages (images, stickers, voice, etc.)."""
+    """Reply to messages no other handler takes (stickers, polls, etc.)."""
     if not update.message:
         return
     user = update.effective_user
     if not user or not config.is_user_allowed(user.id):
         return
     logger.debug("Unsupported content from user %d", user.id)
-    # Omit "voice" from the list when whisper is configured (has its own handler)
-    media_list = (
-        "Stickers, voice, video" if not config.whisper_provider else "Stickers, video"
-    )
     await safe_reply(
         update.message,
-        f"⚠ {media_list}, and similar media are not supported. Use text, photos, or documents.",
+        "⚠ Stickers, polls and the like are not supported. "
+        "Send text, photos, files, audio or video.",
     )

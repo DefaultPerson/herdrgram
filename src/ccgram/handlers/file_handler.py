@@ -1,18 +1,19 @@
-"""Photo and document message handlers for forwarding files to Claude Code.
+"""Handlers that save files sent in Telegram for the agent.
 
-Saves uploaded files to `.ccgram-uploads/` in the session's cwd, then sends
-Claude a natural-language message with the relative path so it can read the
-file via its Read tool.
+Saves uploaded files to `.ccgram-uploads/` in the session's cwd, then sends the
+agent a natural-language message with the relative path.
 
 Key handlers:
   - handle_photo_message: handles filters.PHOTO
   - handle_document_message: handles filters.Document.ALL
+  - handle_media_message: handles filters.AUDIO, VIDEO and VIDEO_NOTE
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 import contextlib
+import mimetypes
 import structlog
 import re
 import unicodedata
@@ -125,11 +126,14 @@ def _unique_dest(dest: Path) -> Path:
     return parent / f"{stem}_{ts}{suffix}"
 
 
-def _generate_photo_filename(file_unique_id: str) -> str:
-    """Generate a photo filename: photo_YYYYMMDD_HHMMSS_<8chars>.jpg."""
+def _generate_filename(kind: str, file_unique_id: str, extension: str) -> str:
+    """Name a file that came without one: <kind>_YYYYMMDD_HHMMSS_<8chars><ext>."""
     timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M%S")
-    short_id = file_unique_id[:8]
-    return f"photo_{timestamp}_{short_id}.jpg"
+    return f"{kind}_{timestamp}_{file_unique_id[:8]}{extension}"
+
+
+def _generate_photo_filename(file_unique_id: str) -> str:
+    return _generate_filename("photo", file_unique_id, ".jpg")
 
 
 def _too_large(size_label: str, size: int) -> str:
@@ -310,4 +314,42 @@ async def handle_document_message(
         "File",
         "I've uploaded {name} to {path}",
         "\U0001f4ce",
+    )
+
+
+async def handle_media_message(
+    update: Update, _context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Handle audio, video and video notes: save them the way documents are."""
+    user = update.effective_user
+    message = update.message
+    if not user or not message:
+        return
+    media = message.audio or message.video or message.video_note
+    if not media:
+        return
+    if not config.is_user_allowed(user.id):
+        await safe_reply(message, "You are not authorized to use this bot.")
+        return
+
+    kind, emoji = ("audio", "\U0001f3b5") if message.audio else ("video", "\U0001f3ac")
+    # A video note has neither a name nor a type.
+    name = getattr(media, "file_name", None)
+    extension = mimetypes.guess_extension(getattr(media, "mime_type", None) or "")
+    await _upload_and_notify(
+        message,
+        user.id,
+        get_thread_id(update),
+        _sanitize_filename(name)
+        if name
+        else _generate_filename(
+            kind,
+            media.file_unique_id,
+            extension or (".mp3" if message.audio else ".mp4"),
+        ),
+        media.file_id,
+        media.file_size,
+        kind.capitalize(),
+        "I've uploaded {name} to {path}",
+        emoji,
     )

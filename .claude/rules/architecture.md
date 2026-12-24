@@ -120,7 +120,7 @@ Top-level (constants, leaves, top-level commands):
 - `callback_registry.py` — prefix-based callback dispatch with self-registration decorator.
 - `cleanup.py` — topic teardown via TopicStateRegistry + async bot cleanup; `/unbind` (release the binding, keep the topic) `/close` (release the binding, then close the topic — deleting it where Telegram supports no close, as in a private chat with topics) and `/kill` (end the session in the multiplexer first — presence read tri-state, nothing unbound unless the window is confirmed closed or already gone — then retire the topic as `/close` does).
 - `command_history.py` — per-user/per-topic in-memory command recall (max 20).
-- `file_handler.py` — photo/document handler (save to `.ccgram-uploads/`, notify agent).
+- `file_handler.py` — photo/document/audio/video handlers (save to `.ccgram-uploads/`, notify agent). A file is downloaded next to its place and renamed when whole.
 - `hook_events.py` — dispatcher for `Stop`, `StopFailure`, `SessionEnd`, `Notification`, `Subagent*`, `Team*`.
 - `inline.py` — `inline_query_handler`, `unsupported_content_handler` (documented exception: no feature subpackage).
 - `last_reply.py` — `/last` command + `send_last_reply` backend; AI path walks the transcript for the last assistant turn, shell path extracts last command+output via prompt markers; overflows >4096 chars to a `.txt` document upload.

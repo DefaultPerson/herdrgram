@@ -37,7 +37,11 @@ from .commands import (
     forward_command_handler,
     toolbar_command,
 )
-from .file_handler import handle_document_message, handle_photo_message
+from .file_handler import (
+    handle_document_message,
+    handle_media_message,
+    handle_photo_message,
+)
 from .inline import inline_query_handler, unsupported_content_handler
 from .live import live_command, panes_command, screenshot_command
 from .messaging_pipeline import toolcalls_command, verbose_command
@@ -193,6 +197,12 @@ def register_all(
     application.add_handler(
         MessageHandler(filters.Document.ALL & group_filter, handle_document_message)
     )
+    application.add_handler(
+        MessageHandler(
+            (filters.AUDIO | filters.VIDEO | filters.VIDEO_NOTE) & group_filter,
+            handle_media_message,
+        )
+    )
     # Updates are handled one at a time and a transcription takes as long as the
     # recording, so this one must not hold up every other topic.
     application.add_handler(
@@ -204,6 +214,9 @@ def register_all(
             & ~filters.TEXT
             & ~filters.PHOTO
             & ~filters.Document.ALL
+            & ~filters.AUDIO
+            & ~filters.VIDEO
+            & ~filters.VIDEO_NOTE
             & ~filters.VOICE
             & ~filters.StatusUpdate.ALL
             & group_filter,

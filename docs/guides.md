@@ -507,6 +507,10 @@ In shell topics, voice transcriptions are automatically routed through the LLM f
 
 Leave `CCGRAM_WHISPER_PROVIDER` empty (the default) to disable voice transcription.
 
+## Sending Files to the Agent
+
+Send a photo, a document, an audio file, a video or a video note in a bound topic. CCGram saves it to `.ccgram-uploads/` in the session's working directory and tells the agent the path, with your caption as a note. Telegram gives bots files up to 20 MB. A download that breaks off is repeated twice.
+
 ## Tmux Session Auto-Detection
 
 > This section applies when `CCGRAM_MULTIPLEXER=tmux` (the default). The herdr and agterm backends use their own workspace/session models and do not use a tmux session name.

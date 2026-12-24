@@ -8,11 +8,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from telegram.error import TelegramError, TimedOut
+from telegram.error import BadRequest, TelegramError, TimedOut
 
 from ccgram import telegram_request
 from ccgram.handlers import file_handler
 from ccgram.handlers.file_handler import (
+    _MAX_FILE_SIZE,
     _generate_photo_filename,
     _sanitize_caption,
     _sanitize_filename,
@@ -237,6 +238,41 @@ async def _write(path: Path) -> None:
     path.write_bytes(b"whole")
 
 
+@pytest.mark.parametrize(
+    ("kind", "media", "saved"),
+    [
+        (
+            "audio",
+            {"file_name": "call 1.m4a", "mime_type": "audio/mp4"},
+            r"call_1\.m4a",
+        ),
+        (
+            "audio",
+            {"file_name": None, "mime_type": "audio/mpeg"},
+            r"audio_\d{8}_\d{6}_unique-i\.mp3",
+        ),
+        (
+            "video",
+            {"file_name": None, "mime_type": "video/mp4"},
+            r"video_\d{8}_\d{6}_unique-i\.mp4",
+        ),
+        ("video_note", {}, r"video_\d{8}_\d{6}_unique-i\.mp4"),
+    ],
+)
+async def test_audio_and_video_are_saved_for_the_agent(
+    upload: SimpleNamespace, kind: str, media: dict, saved: str
+) -> None:
+    await file_handler.handle_media_message(
+        _media_update(kind, _write, **media), MagicMock()
+    )
+
+    [path] = upload.folder.iterdir()
+    assert re.fullmatch(saved, path.name)
+    assert path.read_bytes() == b"whole"
+    text = upload.send.await_args.args[3]
+    assert text == f"I've uploaded {path.name} to .ccgram-uploads/{path.name}"
+
+
 async def test_a_broken_download_is_repeated_and_leaves_no_partial_file(
     upload: SimpleNamespace,
 ) -> None:
@@ -274,3 +310,15 @@ async def test_a_download_that_keeps_failing_is_reported(
     assert not list(upload.folder.iterdir())
     upload.send.assert_not_awaited()
     assert upload.reply.await_args.args[1] == "❌ Failed to save file."
+
+
+async def test_a_video_over_the_telegram_limit_is_refused_with_the_limit(
+    upload: SimpleNamespace,
+) -> None:
+    download = AsyncMock(side_effect=BadRequest("file is too big"))
+    await file_handler.handle_media_message(
+        _media_update("video", download, file_size=_MAX_FILE_SIZE + 1), MagicMock()
+    )
+
+    download.assert_not_awaited()
+    assert "Telegram gives bots files up to 20 MB" in upload.reply.await_args.args[1]
