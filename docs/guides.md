@@ -335,6 +335,10 @@ The text says what changed: sessions waiting for you, then the latest finished o
 
 A button with 🧵 already has a topic and is a link to it. Any other opens a topic for that session, exactly like **🧵 Open topic**, and never a second one.
 
+With the board on, a new session no longer posts its own offer (see [Topics On Demand](#topics-on-demand)): it appears on the board instead, and offers still in General are deleted.
+
+A session without a topic that has been waiting for you for 30 seconds is announced in General with sound: its prompt in a quote and a button that opens the topic. The message is deleted once the prompt is answered or the topic is open.
+
 If herdr stops answering for 30 seconds, the board says since when, and recovers by itself.
 
 The board updates itself: at most every 15 seconds for a status change, at once when a topic opens or closes. A new session posts it again at the bottom of General, no more than once a minute.

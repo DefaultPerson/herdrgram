@@ -20,6 +20,7 @@ from ...utils import log_throttle_sweep
 from ..live.live_view import tick_live_views
 from ..topics.session_board import note_outage, refresh_boards
 from ..topics.topic_announce import reconcile_announcements
+from ..topics.waiting_alerts import refresh_waiting_alerts
 from ..topics.topic_lifecycle import (
     check_autoclose_timers,
     check_unbound_window_ttl,
@@ -84,6 +85,7 @@ async def run_lifecycle_tasks(
     await check_unbound_window_ttl(all_windows)
     await reconcile_announcements(client, all_windows)
     await refresh_boards(client, all_windows)
+    await refresh_waiting_alerts(client, all_windows)
 
 
 async def run_outage_tasks(client: TelegramClient) -> None:

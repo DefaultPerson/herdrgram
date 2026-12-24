@@ -250,7 +250,7 @@ def _persist() -> None:
 # ── What the board says ────────────────────────────────────────────────────
 
 
-def _digest(window_id: str) -> str:
+def window_digest(window_id: str) -> str:
     """A callback-sized name for a window; herdr targets exceed the 64 bytes."""
     canonical = canonical_window_id(window_id)
     return hashlib.sha256(canonical.encode()).hexdigest()[:_DIGEST_LENGTH]
@@ -263,13 +263,13 @@ def _is_listed(window: WindowRef) -> bool:
     and one session shared by several panes.
     """
     unnamed = not window.native_session_id and bool(window.pane_current_command)
-    hidden = any(part.startswith("__") for part in _name(window).split("/"))
+    hidden = any(part.startswith("__") for part in session_name(window).split("/"))
     return window.topic_eligible or (
         unnamed and not hidden and tmux_manager.capabilities.native_topic_targets
     )
 
 
-def _name(window: WindowRef) -> str:
+def session_name(window: WindowRef) -> str:
     """``space/tab``, or the window's own name where there are no spaces."""
     name = window.location or window.window_name.strip()
     if not name or name.isdigit():
@@ -313,7 +313,7 @@ async def _session_titles(windows: Sequence[WindowRef]) -> list[str]:
 
 def _details(window: WindowRef, title: str) -> str:
     """The agent and the title, minus what the name already says."""
-    name = _name(window)
+    name = session_name(window)
     agent = _agent_name(window)
     # The full topic-label style already starts with the agent's name.
     if name.lower().startswith(agent.lower()):
@@ -372,7 +372,7 @@ async def _build_rows(
         rows.append(
             Row(
                 window.window_id,
-                _name(window),
+                session_name(window),
                 _details(window, title),
                 window.agent_state,
                 await _topic_link(client, chat_id, thread_id) if thread_id else "",
@@ -397,7 +397,7 @@ def _row_button(row: Row) -> Button:
         text += f" · {row.details}"
     if len(text) > _MAX_BUTTON:
         text = text[: _MAX_BUTTON - 1].rstrip() + "…"
-    data = f"{CB_BOARD_OPEN}{_digest(row.window_id)}"
+    data = f"{CB_BOARD_OPEN}{window_digest(row.window_id)}"
     return _button(text, data, url=row.link, color=state.color)
 
 
@@ -719,7 +719,7 @@ async def handle_board_callback(
 
     digest = query.data[len(CB_BOARD_OPEN) :]
     windows = await _list_windows() or []
-    window = next((w for w in windows if _digest(w.window_id) == digest), None)
+    window = next((w for w in windows if window_digest(w.window_id) == digest), None)
     if window is None:
         await query.answer(SESSION_GONE)
     elif thread_router.has_window(window.window_id):

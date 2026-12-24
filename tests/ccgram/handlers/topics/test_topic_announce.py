@@ -592,3 +592,19 @@ async def test_a_corrupt_record_does_not_stop_an_offer(
     await _discover(client)
 
     assert topic_announce.has_announcement(WINDOW) is True
+
+
+async def test_the_session_board_replaces_the_offers(
+    client: FakeTelegramClient, on_demand: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with patch.object(topic_announce, "collect_target_chats", return_value={CHAT}):
+        assert await topic_announce.announce_new_window(client, _event(), "proj")
+        monkeypatch.setattr(topic_announce.config, "session_board", True)
+
+        client.returns["delete_message"] = True
+        await topic_announce.reconcile_announcements(client, [_window_ref()])
+        assert client.last_call("delete_message").kwargs["message_id"] == 1001
+        assert not topic_announce.has_announcement(WINDOW)
+
+        assert not await topic_announce.announce_new_window(client, _event(), "proj")
+    assert client.call_count("send_message") == 1

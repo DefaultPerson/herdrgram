@@ -134,6 +134,8 @@ _SINGLETON_ALLOWLIST = frozenset(
         # session_board reads bindings to turn a session with a topic into a
         # link — read-only routing, the same pattern as sessions_dashboard.
         "topics/session_board.py",
+        # waiting_alerts asks whether a waiting session already has a topic.
+        "topics/waiting_alerts.py",
         "topics/topic_lifecycle.py",
         "topics/topic_orchestration.py",
         "topics/window_callbacks.py",

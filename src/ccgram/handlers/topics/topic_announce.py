@@ -23,6 +23,10 @@ Three rules keep the offer from becoming noise:
   - a window that dies while its offer is unanswered has the offer retired
     (``⛔ Session ended``) and forgotten.
 
+With the session board on (``CCGRAM_SESSION_BOARD``) no offer is posted at all:
+the board already lists the session with a button that opens its topic, and the
+offers still on screen are deleted.
+
 Callback payloads carry a short minted token, never the window id: a herdr
 session target is 81 bytes and Telegram allows 64. The token map is part of the
 persisted record, so a button pressed after a restart still resolves. Authority
@@ -83,6 +87,7 @@ ANNOUNCE_PROVIDER = "🤖 {provider}"
 ANNOUNCE_OPENED = "🧵 Topic opened: {name}"
 ANNOUNCE_DIED = "⛔ Session ended: {name}"
 ANNOUNCE_HIDDEN = "🙈 Hidden: {name}"
+ANNOUNCE_ON_BOARD = "{name} is on the pinned session board"
 ANNOUNCE_GONE = "⚠ Session no longer available"
 ANNOUNCE_FAILED = "⚠ Could not open the topic — try again"
 BUTTON_OPEN = "🧵 Open topic"
@@ -298,6 +303,8 @@ async def announce_new_window(
     lane: a message with no ``message_thread_id`` lands there in a forum and in
     a private chat with topics alike.
     """
+    if config.session_board:
+        return False
     _ensure_loaded()
     window_id = event.window_id
     if window_id in _dismissed or window_id in _announcements:
@@ -377,6 +384,14 @@ async def reconcile_announcements(
     """
     _ensure_loaded()
     if not _announcements and not _dismissed:
+        return
+    if config.session_board and _announcements:
+        entries = list(_announcements.values())
+        _announcements.clear()
+        _tokens.clear()
+        _persist()
+        for entry in entries:
+            await _delete_offer(client, entry, ANNOUNCE_ON_BOARD)
         return
     live = {canonical_window_id(w.window_id) for w in live_windows}
     changed = False
@@ -486,9 +501,17 @@ async def hide_announcement(client: TelegramClient, window_id: str) -> None:
     entry = _announcements.get(window_id)
     _dismissed[window_id] = time.time()
     _trim_dismissed()
-    if entry is None:
-        _persist()
-        return
+    if entry is not None:
+        await _delete_offer(client, entry, ANNOUNCE_HIDDEN)
+        _announcements.pop(window_id, None)
+        _tokens.pop(entry.token, None)
+    _persist()
+
+
+async def _delete_offer(
+    client: TelegramClient, entry: Announcement, fallback: str
+) -> None:
+    """Delete an offer's messages, leaving *fallback* where Telegram refuses."""
     undeleted: dict[int, int] = {}
     for chat_id, message_id in entry.targets.items():
         try:
@@ -511,11 +534,8 @@ async def hide_announcement(client: TelegramClient, window_id: str) -> None:
                 announced_at=entry.announced_at,
                 targets=undeleted,
             ),
-            ANNOUNCE_HIDDEN.format(name=entry.name),
+            fallback.format(name=entry.name),
         )
-    _announcements.pop(window_id, None)
-    _tokens.pop(entry.token, None)
-    _persist()
 
 
 # ── Registry dispatch entry point ──────────────────────────────────────────
