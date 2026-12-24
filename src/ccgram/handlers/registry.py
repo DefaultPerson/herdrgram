@@ -193,8 +193,10 @@ def register_all(
     application.add_handler(
         MessageHandler(filters.Document.ALL & group_filter, handle_document_message)
     )
+    # Updates are handled one at a time and a transcription takes as long as the
+    # recording, so this one must not hold up every other topic.
     application.add_handler(
-        MessageHandler(filters.VOICE & group_filter, handle_voice_message)
+        MessageHandler(filters.VOICE & group_filter, handle_voice_message, block=False)
     )
     application.add_handler(
         MessageHandler(

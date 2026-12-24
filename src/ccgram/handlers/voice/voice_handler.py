@@ -10,6 +10,9 @@ recording itself, and a typing indicator expires after five seconds — the
 placeholder is the only feedback that survives the wait, and editing it keeps
 the topic to one message per voice note either way.
 
+The handler is registered with ``block=False``: other topics keep working while
+a voice note is transcribed.
+
 Key handler:
   - handle_voice_message: main entry point for filters.VOICE
 """
@@ -189,7 +192,12 @@ async def _deliver_transcription(
     progress: Message | None = None,
 ) -> None:
     """Present a transcription and optionally forward it without confirmation."""
-    if config.voice_autosend is not True:
+    # Other updates are handled during the transcription, so the topic may have
+    # got another session. Then the text is shown for review instead of sent.
+    moved = window_id != thread_router.resolve_window_for_thread(
+        user_id, thread_id, message.chat.id
+    )
+    if config.voice_autosend is not True or moved:
         await _send_confirm_message(message, text, context, progress)
         return
 

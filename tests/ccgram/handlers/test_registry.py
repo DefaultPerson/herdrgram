@@ -17,6 +17,7 @@ from ccgram.handlers.registry import (
     _log_command_update,
     register_all,
 )
+from ccgram.handlers.voice import handle_voice_message
 
 
 def _stub_handler():
@@ -65,6 +66,19 @@ def test_register_all_registers_all_handler_kinds():
     # PINNED_MESSAGE, COMMAND fallback, TEXT, PHOTO, Document.ALL, VOICE,
     # catch-all unsupported.
     assert by_kind.get(MessageHandler) == 10
+
+
+def test_only_the_voice_handler_runs_beside_other_updates():
+    """A transcription takes as long as the recording; the rest must stay in order."""
+    app = _make_app()
+    register_all(app, filters.ALL)
+
+    background = [
+        call.args[0].callback
+        for call in app.add_handler.call_args_list
+        if call.args[0].block is False
+    ]
+    assert background == [handle_voice_message]
 
 
 async def test_command_trace_logs_general_topic_without_arguments():

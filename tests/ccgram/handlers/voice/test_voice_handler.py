@@ -195,6 +195,21 @@ class TestHandleVoiceMessage:
         )
         assert context.user_data == {}
 
+    async def test_a_session_that_changed_meanwhile_gets_nothing_unasked(
+        self, voice_env: SimpleNamespace
+    ) -> None:
+        voice_env.config.voice_autosend = True
+        voice_env.router.resolve_window_for_thread.side_effect = ["@0", "@7"]
+        context = MagicMock(user_data={})
+
+        with patch(
+            f"{_VH}._send_transcribed_text", new_callable=AsyncMock
+        ) as mock_send:
+            await voice_handler.handle_voice_message(_make_update(), context)
+
+        mock_send.assert_not_awaited()
+        assert context.user_data[VOICE_PENDING][(_CHAT_ID, 1)] == _TRANSCRIPT
+
     async def test_typing_failure_keeps_the_voice_note(
         self, voice_env: SimpleNamespace
     ) -> None:

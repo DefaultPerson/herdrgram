@@ -497,6 +497,8 @@ CCGRAM_WHISPER_LANGUAGE=en                     # omit for auto-detect
 3. By default, the transcription appears with **✓ Send to agent** and **✗ Discard** buttons
 4. Tap **Send** to forward the text to the agent, or **Discard** to cancel
 
+Other topics keep working while a note is being transcribed.
+
 Set `CCGRAM_VOICE_AUTOSEND=true` to skip the confirmation. The bot still posts the
 transcription for review, then sends it through the same provider-aware path. This is
 less safe for accidental or inaccurate dictation, so confirmation remains the default.

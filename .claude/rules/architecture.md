@@ -235,7 +235,7 @@ Top-level (constants, leaves, top-level commands):
 
 `handlers/voice/` — voice transcription:
 
-- `voice_handler.py` — download, transcription, review keyboard. A `🎤 Transcribing…` placeholder is posted before the model runs and edited into the result, keyboard and all: a local CPU decode takes about as long as the recording and outlives Telegram's five-second typing indicator, so without it the topic is silent for the whole wait. The keyboard is `[✅ Send to agent]` on its own row over `[🔁 Re-record] [✖️ Close]` — Send is the only action that reaches the agent. If the placeholder cannot be sent the result falls back to a fresh reply.
+- `voice_handler.py` — download, transcription, review keyboard. Registered with `block=False`: PTB handles updates one at a time, and a transcription must not hold up other topics. A `🎤 Transcribing…` placeholder is posted before the model runs and edited into the result, keyboard and all: a local CPU decode takes about as long as the recording and outlives Telegram's five-second typing indicator, so without it the topic is silent for the whole wait. The keyboard is `[✅ Send to agent]` on its own row over `[🔁 Re-record] [✖️ Close]` — Send is the only action that reaches the agent. If the placeholder cannot be sent the result falls back to a fresh reply.
 - `voice_callbacks.py` — `vc:send`/`vc:again`/`vc:drop` routing; shell-provider transcriptions route through LLM. All three carry the *voice* message id, which is what lets Send react to it and Re-record delete it. `vc:again` deletes the card and the voice note (a wrong take left in place would leave two versions of one instruction in the topic); `vc:drop` deletes only the card.
 
 ## Key Design Decisions
