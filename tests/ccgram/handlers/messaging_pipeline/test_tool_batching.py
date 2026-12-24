@@ -56,10 +56,6 @@ def batch_env():
                 return_value="batched",
             ),
             patch(
-                "ccgram.handlers.messaging_pipeline.tool_batch.is_ephemeral_tools",
-                return_value=False,
-            ),
-            patch(
                 "ccgram.handlers.messaging_pipeline.tool_batch._rate_limit_chat",
                 new=AsyncMock(return_value=None),
             ),
@@ -531,6 +527,13 @@ class TestProcessBatchTask:
 
 
 class TestHandleContentTask:
+    @pytest.fixture(autouse=True)
+    def _separate_tool_messages(self, monkeypatch):
+        monkeypatch.setattr(
+            "ccgram.handlers.messaging_pipeline.message_queue.is_ephemeral_tools",
+            lambda _wid: False,
+        )
+
     @patch(
         "ccgram.handlers.messaging_pipeline.tool_batch.get_batch_mode",
         return_value="batched",
@@ -607,15 +610,6 @@ class TestHandleContentTask:
 
 
 class TestFlushBatch:
-    @pytest.fixture(autouse=True)
-    def _force_batched_mode(self, monkeypatch):
-        # The new ephemeral default would route flush_batch to delete_message;
-        # these tests exercise the batched-mode edit/send path.
-        monkeypatch.setattr(
-            "ccgram.handlers.messaging_pipeline.tool_batch.is_ephemeral_tools",
-            lambda _wid: False,
-        )
-
     @patch("ccgram.handlers.messaging_pipeline.tool_batch.thread_router")
     async def test_flush_removes_batch(self, mock_tr) -> None:
         mock_tr.resolve_chat_id.return_value = 42
@@ -825,13 +819,6 @@ class TestTopicCleanupClearsBatch:
 
 
 class TestFlushSendFallback:
-    @pytest.fixture(autouse=True)
-    def _force_batched_mode(self, monkeypatch):
-        monkeypatch.setattr(
-            "ccgram.handlers.messaging_pipeline.tool_batch.is_ephemeral_tools",
-            lambda _wid: False,
-        )
-
     @patch(
         "ccgram.handlers.messaging_pipeline.tool_batch._rate_limit_chat",
         new=AsyncMock(return_value=None),
@@ -878,106 +865,36 @@ class TestDefensiveElseBranch:
         assert result.followup == task
 
 
-class TestDispatcherSuppressesStatusOnEphemeralBatch:
-    """Status updates must NOT flush an active ephemeral tool batch.
+class TestStatusPollKeepsBatchOpen:
+    """A poll must not close the batch the tool calls are being added to."""
 
-    Repro for the visible-flicker bug: while tool calls are streaming, a
-    1s status poll would delete the formatted tool bubble and insert a
-    status bubble (with no-markdown text, so it looks plain) in its
-    position — appearing as the tool bubble "flipping to plain text".
-    The dispatcher must drop the StatusUpdateTask in this case.
-    """
-
-    def setup_method(self) -> None:
+    @pytest.fixture(autouse=True)
+    def _batch(self):
+        _active_batches.clear()
+        _active_batches[(1, 10)] = ToolBatch(window_id="@0", thread_id=10)
+        yield
         _active_batches.clear()
 
-    def teardown_method(self) -> None:
-        _active_batches.clear()
-
-    async def test_status_update_dropped_when_ephemeral_batch_active(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("text", "transient", "flushed"),
+        [
+            ("working", True, 0),
+            ("✓ Ready", True, 1),
+            ("⚠ needs permission", False, 1),
+        ],
+    )
+    async def test_only_the_end_of_a_turn_or_a_notice_closes_it(
+        self, monkeypatch: pytest.MonkeyPatch, text: str, transient: bool, flushed: int
     ) -> None:
-        # Ephemeral batch owns the bubble for (user=1, thread=10).
-        monkeypatch.setattr(
-            "ccgram.handlers.messaging_pipeline.tool_batch.is_ephemeral_tools",
-            lambda _wid: True,
-        )
-        _active_batches[(1, 10)] = ToolBatch(window_id="@0", thread_id=10)
-
-        flushed = AsyncMock()
-        processed = AsyncMock()
-        monkeypatch.setattr(
-            "ccgram.handlers.messaging_pipeline.message_queue.flush_batch",
-            flushed,
-        )
-        monkeypatch.setattr(
-            "ccgram.handlers.messaging_pipeline.message_queue.process_status_update",
-            processed,
+        flush, process = AsyncMock(), AsyncMock()
+        base = "ccgram.handlers.messaging_pipeline.message_queue."
+        monkeypatch.setattr(base + "flush_batch", flush)
+        monkeypatch.setattr(base + "process_status_update", process)
+        task = StatusUpdateTask(
+            window_id="@0", text=text, thread_id=10, transient=transient
         )
 
-        bot = AsyncMock()
-        queue: asyncio.Queue[MessageTask] = asyncio.Queue()
-        lock = asyncio.Lock()
-        task = StatusUpdateTask(window_id="@0", text="working", thread_id=10)
+        await _dispatch(AsyncMock(), 1, task, asyncio.Queue(), asyncio.Lock())
 
-        result = await _dispatch(bot, 1, task, queue, lock)
-
-        assert result == 0
-        flushed.assert_not_called()
-        processed.assert_not_called()
-        # Batch still on screen.
-        assert (1, 10) in _active_batches
-
-    async def test_status_update_processed_when_no_batch(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(
-            "ccgram.handlers.messaging_pipeline.tool_batch.is_ephemeral_tools",
-            lambda _wid: True,
-        )
-        processed = AsyncMock()
-        monkeypatch.setattr(
-            "ccgram.handlers.messaging_pipeline.message_queue.process_status_update",
-            processed,
-        )
-
-        bot = AsyncMock()
-        queue: asyncio.Queue[MessageTask] = asyncio.Queue()
-        lock = asyncio.Lock()
-        task = StatusUpdateTask(window_id="@0", text="idle", thread_id=10)
-
-        await _dispatch(bot, 1, task, queue, lock)
-
-        processed.assert_awaited_once()
-
-    async def test_status_update_processed_when_batch_non_ephemeral(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # Non-ephemeral (batched/verbose) batches don't get suppression —
-        # those modes leave the batch on screen after flush instead of
-        # deleting it, so the flicker doesn't happen.
-        monkeypatch.setattr(
-            "ccgram.handlers.messaging_pipeline.tool_batch.is_ephemeral_tools",
-            lambda _wid: False,
-        )
-        _active_batches[(1, 10)] = ToolBatch(window_id="@0", thread_id=10)
-        flushed = AsyncMock()
-        processed = AsyncMock()
-        monkeypatch.setattr(
-            "ccgram.handlers.messaging_pipeline.message_queue.flush_batch",
-            flushed,
-        )
-        monkeypatch.setattr(
-            "ccgram.handlers.messaging_pipeline.message_queue.process_status_update",
-            processed,
-        )
-
-        bot = AsyncMock()
-        queue: asyncio.Queue[MessageTask] = asyncio.Queue()
-        lock = asyncio.Lock()
-        task = StatusUpdateTask(window_id="@0", text="working", thread_id=10)
-
-        await _dispatch(bot, 1, task, queue, lock)
-
-        flushed.assert_awaited_once()
-        processed.assert_awaited_once()
+        assert flush.await_count == flushed
+        assert process.await_count == flushed

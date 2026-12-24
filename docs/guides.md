@@ -350,13 +350,23 @@ This flag governs only the Telegram → multiplexer direction. Renaming a herdr 
 
 ## Status Bubble Visibility
 
-Status bubbles show transient progress, elapsed time, task state, and toolbar controls.
+While an agent works, its topic carries one live card, the same for every provider:
+
+```text
+⚙️ Working · 2m 10s · 14 steps
+💭 the latest thought
+📖 read: `src/foo.py`
+💻 bash: `make test`
+```
+
+The card is silent, stays below the latest answer, and turns into `✓ Ready` with the same totals when the turn ends. Only answers and prompts that need you make a sound. It is redrawn at most every 3 seconds in a private chat and every 6 in a group, multiplied by the number of topics working in that chat, and slows down further for ten minutes after a Telegram flood reply.
+
 Set `CCGRAM_HIDE_STATUS=true` to suppress those bubbles. This does not hide agent
 replies, approval prompts, recovery notices, or the `/toolbar` command.
 
 ## Tool-Call Visibility
 
-By default, `tool_use` and `tool_result` events from Claude/Codex/Gemini are forwarded to Telegram. You can suppress them globally or per-window when they create more noise than signal (e.g., during heavy file or grep work).
+By default, tool calls and thoughts appear only on the live card described above and leave no messages behind. `/verbose` in a topic switches to a kept message per batch or per call. You can also suppress them globally or per-window when they create more noise than signal (e.g., during heavy file or grep work).
 
 - **Global**: `CCGRAM_HIDE_TOOL_CALLS=true` or `--hide-tool-calls` makes the global default `hidden`.
 - **Per-window**: `/toolcalls` in a topic cycles `default → shown → hidden`. The per-window setting always wins over the global default.

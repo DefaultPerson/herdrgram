@@ -27,7 +27,7 @@ from ...telegram_client import TelegramClient, unwrap_bot
 from ...telegram_draft import DRAFT_UNSET, DraftStream
 from ...thread_router import thread_router
 from ...topic_state_registry import topic_state
-from ...window_state_ports.tool_state import get_batch_mode, is_ephemeral_tools
+from ...window_state_ports.tool_state import get_batch_mode
 from .message_task import ContentTask, thread_key
 
 logger = structlog.get_logger()
@@ -90,9 +90,10 @@ _MIN_BACKTICK_WRAPPED_LENGTH = 2
 
 def is_batch_eligible(task: ContentTask) -> bool:
     """Check if a task should go through the batching pipeline."""
-    return task.content_type in ("tool_use", "tool_result") and get_batch_mode(
-        task.window_id
-    ) in ("batched", "ephemeral")
+    return (
+        task.content_type in ("tool_use", "tool_result")
+        and get_batch_mode(task.window_id) == "batched"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -362,28 +363,6 @@ async def _send_or_edit_batch(
     ):
         return True
 
-    if is_ephemeral_tools(batch.window_id):
-        # Lazy: message_sender ↔ tool_batch cycle through messaging_pipeline/__init__
-        from .message_sender import edit_with_fallback, safe_send
-
-        if batch.telegram_msg_id is None:
-            await clear_status_message(client, user_id, thread_id_or_0)
-            await _rate_limit_chat(chat_id)
-            msg = await safe_send(
-                client, chat_id, batch_text, message_thread_id=raw_thread_id
-            )
-            if msg is None:
-                return False
-            batch.telegram_msg_id = msg.message_id
-            batch.last_sent_text = batch_text
-            return True
-        success = await edit_with_fallback(
-            client, chat_id, batch.telegram_msg_id, batch_text
-        )
-        if success:
-            batch.last_sent_text = batch_text
-        return success
-
     if batch.draft is None:
         await clear_status_message(client, user_id, thread_id_or_0)
         await _rate_limit_chat(chat_id)
@@ -432,15 +411,11 @@ async def _handle_tool_result(
 
     Returns (updated_batch, followup) — followup is non-None when the result
     could not be absorbed into the batch and should be delivered as content.
-    In ephemeral mode, orphan results (tool_use was FIFO-dropped) are dropped
-    silently: returns (None, None) instead of flushing + delivering as content.
     """
     if not task.tool_use_id or not batch:
         return None, task
     if _set_tool_result(batch, task):
         return batch, None
-    if is_ephemeral_tools(batch.window_id):
-        return None, None
     await flush_batch(client, user_id, thread_id_or_0)
     return None, task
 
@@ -458,31 +433,9 @@ def _set_tool_result(batch: ToolBatch, task: ContentTask) -> bool:
 def _add_tool_use_entry(
     task: ContentTask,
     batch: ToolBatch,
-    ephemeral: bool = False,
 ) -> bool:
-    """Append a tool_use entry to the batch. Returns True if overflow occurred.
-
-    In ephemeral mode, overflow drops oldest entries from the front (FIFO eviction)
-    until the new entry fits, and always returns False (no flush-to-new-batch).
-    """
+    """Append a tool_use entry to the batch. Returns True if overflow occurred."""
     entry_text = "\n".join(task.parts) if task.parts else "tool call"
-    if ephemeral:
-        if len(entry_text) > BATCH_MAX_LENGTH:
-            entry_text = entry_text[: BATCH_MAX_LENGTH - 1] + "…"
-        while batch.entries and (
-            len(batch.entries) >= BATCH_MAX_ENTRIES
-            or batch.total_length + len(entry_text) > BATCH_MAX_LENGTH
-        ):
-            dropped = batch.entries.pop(0)
-            batch.total_length -= len(dropped.tool_use_text)
-        entry = ToolBatchEntry(
-            tool_use_id=task.tool_use_id,
-            tool_use_text=entry_text,
-            tool_name=task.tool_name,
-        )
-        batch.entries.append(entry)
-        batch.total_length += len(entry_text)
-        return False
     if (
         len(batch.entries) >= BATCH_MAX_ENTRIES
         or batch.total_length + len(entry_text) > BATCH_MAX_LENGTH
@@ -621,8 +574,7 @@ async def _handle_tool_use_event(
         batch = ToolBatch(window_id=window_id, thread_id=thread_id_or_0)
         _active_batches[bkey] = batch
 
-    ephemeral = is_ephemeral_tools(window_id)
-    overflow = _add_tool_use_entry(task, batch, ephemeral=ephemeral)
+    overflow = _add_tool_use_entry(task, batch)
     if overflow:
         await flush_batch(client, user_id, thread_id_or_0)
         batch = ToolBatch(window_id=window_id, thread_id=thread_id_or_0)
@@ -647,10 +599,7 @@ async def flush_if_active(
 async def flush_batch(  # noqa: C901, PLR0911
     client: TelegramClient, user_id: int, thread_id_or_0: int
 ) -> None:
-    """Finalize the active batch: do a final edit and clear state.
-
-    In ephemeral mode, deletes the tool message instead of finalizing it.
-    """
+    """Finalize the active batch: do a final edit and clear state."""
     # Lazy: only used inside the API error branch
     from telegram.error import TelegramError
 
@@ -664,17 +613,6 @@ async def flush_batch(  # noqa: C901, PLR0911
 
     thread_id: int | None = thread_id_or_0 if thread_id_or_0 != 0 else None
     chat_id = thread_router.resolve_chat_id(user_id, thread_id)
-
-    if is_ephemeral_tools(batch.window_id):
-        if batch.telegram_msg_id is not None:
-            try:
-                await client.delete_message(
-                    chat_id=chat_id, message_id=batch.telegram_msg_id
-                )
-            except TelegramError as exc:
-                logger.warning("flush_batch ephemeral delete failed: %s", exc)
-        _active_batches.pop(bkey, None)
-        return
 
     # Lazy: claude_task_state imports session readers; deferring keeps
     # this module's cold path tied only to the queue.
@@ -732,20 +670,6 @@ async def flush_batch(  # noqa: C901, PLR0911
 def has_active_batch(user_id: int, thread_id_or_0: int) -> bool:
     """Check if there is an active batch for a (user, thread) pair."""
     return (user_id, thread_id_or_0) in _active_batches
-
-
-def has_ephemeral_active_batch(user_id: int, thread_id_or_0: int) -> bool:
-    """Return True if an active batch exists for this (user, thread) and the
-    batch's window is in ephemeral mode.
-
-    Used by the queue dispatcher to suppress status updates while an
-    ephemeral tool batch owns the bubble — the batch itself signals
-    activity, and replacing it with a status bubble causes a visible
-    flicker (formatted tool calls vanish, plain status appears, then the
-    assistant text replaces that).
-    """
-    batch = _active_batches.get((user_id, thread_id_or_0))
-    return batch is not None and is_ephemeral_tools(batch.window_id)
 
 
 def _schedule_batch_abort(batch: ToolBatch) -> None:

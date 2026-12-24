@@ -359,6 +359,13 @@ class TestCoalesceStatusUpdates:
 
 
 class TestDispatch:
+    @pytest.fixture(autouse=True)
+    def _separate_tool_messages(self, monkeypatch):
+        monkeypatch.setattr(
+            "ccgram.handlers.messaging_pipeline.message_queue.is_ephemeral_tools",
+            lambda _wid: False,
+        )
+
     @patch(
         "ccgram.handlers.messaging_pipeline.message_queue._process_content_task",
         new_callable=AsyncMock,
@@ -1437,6 +1444,13 @@ class TestMessageQueueWorker:
 
 
 class TestThinkingGate:
+    @pytest.fixture(autouse=True)
+    def _separate_tool_messages(self, monkeypatch):
+        monkeypatch.setattr(
+            "ccgram.handlers.messaging_pipeline.message_queue.is_ephemeral_tools",
+            lambda _wid: False,
+        )
+
     @patch(
         "ccgram.handlers.messaging_pipeline.message_queue._process_content_task",
         new_callable=AsyncMock,
@@ -1601,6 +1615,13 @@ class TestUserEchoGate:
 
 
 class TestToolCallsGate:
+    @pytest.fixture(autouse=True)
+    def _separate_tool_messages(self, monkeypatch):
+        monkeypatch.setattr(
+            "ccgram.handlers.messaging_pipeline.message_queue.is_ephemeral_tools",
+            lambda _wid: False,
+        )
+
     @patch(
         "ccgram.handlers.messaging_pipeline.message_queue._process_content_task",
         new_callable=AsyncMock,

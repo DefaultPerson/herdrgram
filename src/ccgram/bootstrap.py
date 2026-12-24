@@ -34,6 +34,7 @@ from .handlers.messaging_pipeline.message_routing import handle_new_message
 from .handlers.polling.polling_coordinator import status_poll_loop
 from .handlers.polling.polling_state import terminal_poll_state
 from .handlers.shell import register_approval_callback, show_command_approval
+from .handlers.status.status_bubble import load_status_messages
 from .handlers.status.topic_emoji import mark_awaiting_first_paint
 from .handlers.topics.topic_orchestration import (
     adopt_unbound_windows as _adopt_unbound_windows,
@@ -314,6 +315,7 @@ def start_status_polling(application: Application) -> asyncio.Task[None]:
     global _status_poll_task
 
     _settle_preexisting_windows()
+    load_status_messages(config.config_dir / "status_messages.json")
     _status_poll_task = asyncio.create_task(status_poll_loop(application.bot))
     _status_poll_task.add_done_callback(task_done_callback)
     logger.info("Status polling task started")

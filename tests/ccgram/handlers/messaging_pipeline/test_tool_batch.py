@@ -7,16 +7,12 @@ from telegram.error import TelegramError
 
 from ccgram.handlers.messaging_pipeline.message_task import ContentTask
 from ccgram.handlers.messaging_pipeline.tool_batch import (
-    BATCH_MAX_LENGTH,
     ToolBatch,
     ToolBatchEntry,
     _active_batches,
-    _add_tool_use_entry,
     _format_mixed_batch_lines,
     _send_or_edit_batch,
     flush_batch,
-    has_active_batch,
-    has_ephemeral_active_batch,
     process_tool_event,
     ToolEventOutcome,
 )
@@ -25,49 +21,6 @@ from ccgram.telegram_draft import (
     mark_draft_unavailable,
     reset_draft_state,
 )
-
-
-class TestHasEphemeralActiveBatch:
-    """Helper used by the dispatcher to suppress status updates while an
-    ephemeral batch owns the bubble (prevents the visible flicker where the
-    formatted tool bubble is deleted, a plain status bubble takes its place,
-    and the assistant text replaces that)."""
-
-    def setup_method(self) -> None:
-        _active_batches.clear()
-
-    def teardown_method(self) -> None:
-        _active_batches.clear()
-
-    def test_no_batch_returns_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(
-            "ccgram.handlers.messaging_pipeline.tool_batch.is_ephemeral_tools",
-            lambda _wid: True,
-        )
-        assert has_active_batch(1, 10) is False
-        assert has_ephemeral_active_batch(1, 10) is False
-
-    def test_ephemeral_batch_returns_true(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(
-            "ccgram.handlers.messaging_pipeline.tool_batch.is_ephemeral_tools",
-            lambda _wid: True,
-        )
-        _active_batches[(1, 10)] = ToolBatch(window_id="@0", thread_id=10)
-        assert has_active_batch(1, 10) is True
-        assert has_ephemeral_active_batch(1, 10) is True
-
-    def test_non_ephemeral_batch_returns_false(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(
-            "ccgram.handlers.messaging_pipeline.tool_batch.is_ephemeral_tools",
-            lambda _wid: False,
-        )
-        _active_batches[(1, 10)] = ToolBatch(window_id="@0", thread_id=10)
-        assert has_active_batch(1, 10) is True
-        assert has_ephemeral_active_batch(1, 10) is False
 
 
 class TestNoImportFromMessageQueue:
@@ -109,12 +62,6 @@ class TestDraftStreamIntegration:
         monkeypatch.setattr(
             "ccgram.handlers.messaging_pipeline.tool_batch.get_batch_mode",
             lambda _wid: "batched",
-        )
-        # is_ephemeral_tools is imported directly; with the new ephemeral
-        # default it would route through safe_send instead of DraftStream.
-        monkeypatch.setattr(
-            "ccgram.handlers.messaging_pipeline.tool_batch.is_ephemeral_tools",
-            lambda _wid: False,
         )
         yield
         _active_batches.clear()
@@ -296,10 +243,6 @@ class TestNativeDraftIntegration:
             lambda _wid: "batched",
         )
         monkeypatch.setattr(
-            "ccgram.handlers.messaging_pipeline.tool_batch.is_ephemeral_tools",
-            lambda _wid: False,
-        )
-        monkeypatch.setattr(
             "ccgram.handlers.messaging_pipeline.tool_batch.thread_router",
             MagicMock(resolve_chat_id=MagicMock(return_value=42)),
         )
@@ -338,10 +281,6 @@ class TestNativeDraftIntegration:
         monkeypatch.setattr(
             "ccgram.handlers.messaging_pipeline.tool_batch.get_batch_mode",
             lambda _wid: "batched",
-        )
-        monkeypatch.setattr(
-            "ccgram.handlers.messaging_pipeline.tool_batch.is_ephemeral_tools",
-            lambda _wid: False,
         )
         bot = AsyncMock()
         bot.send_message_draft = AsyncMock(return_value=True)
@@ -416,22 +355,3 @@ class TestDedupConsecutiveEntries:
         ]
         lines = _format_mixed_batch_lines(entries)
         assert all(" ×" not in line for line in lines)
-
-
-class TestOversizedEntryTruncation:
-    def test_oversized_entry_truncated(self) -> None:
-
-        batch = ToolBatch(window_id="@0", thread_id=0)
-        big_text = "x" * (BATCH_MAX_LENGTH + 100)
-        task = ContentTask(
-            window_id="@0",
-            parts=(big_text,),
-            content_type="tool_use",
-            tool_use_id="tu1",
-            thread_id=0,
-        )
-        _add_tool_use_entry(task, batch, ephemeral=True)
-        assert len(batch.entries) == 1
-        assert len(batch.entries[0].tool_use_text) <= BATCH_MAX_LENGTH
-        assert batch.entries[0].tool_use_text.endswith("…")
-        assert batch.total_length <= BATCH_MAX_LENGTH

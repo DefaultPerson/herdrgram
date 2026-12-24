@@ -482,7 +482,6 @@ def _tick_env(
     pyte_result: StatusUpdate | None = None,
     provider: MagicMock | None = None,
     interactive_window: str | None = None,
-    subagents: tuple[str, ...] = (),
 ):
     """Patch every collaborator ``_update_status``/``_check_interactive_only`` touch.
 
@@ -520,7 +519,6 @@ def _tick_env(
         _patch(_APPLY + "update_topic_emoji")
         _patch(_APPLY + "_send_typing_throttled")
         _patch(_APPLY + "get_interactive_window", return_value=interactive_window)
-        _patch(_APPLY + "get_subagent_names", return_value=list(subagents))
         _patch(_APPLY + "get_provider_for_window", return_value=provider)
 
         mocks.observe_tmux = _patch(_OBSERVE + "tmux_manager")
@@ -2520,15 +2518,6 @@ class TestUpdateStatusMessage:
             ).last_rendered_text = "some code\n-- INSERT --\n"
             await _update_status(bot, 1, "@0", thread_id=42)
         env.vim_notify.assert_called_once_with("@0")
-
-    async def test_status_includes_subagent_names(self) -> None:
-        bot = AsyncMock(spec=Bot)
-        pyte_status = StatusUpdate(raw_text="Working", display_label="⏳ Working…")
-        with _tick_env(pyte_result=pyte_status, subagents=("write-tests",)) as env:
-            await _update_status(bot, 1, "@0", thread_id=42)
-        status_text = env.enqueue.call_args[0][3]
-        assert "write-tests" in status_text
-        assert "\U0001f916" in status_text
 
     async def test_status_prefers_multiline_raw_task_block(self) -> None:
         bot = AsyncMock(spec=Bot)

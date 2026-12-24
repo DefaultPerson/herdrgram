@@ -17,7 +17,7 @@ Handlers that need these reads had a direct dependency on
 **What is explicitly allowed** (write/mutation authority):
   From ``claude_task_state``:
     ``classify_wait_message``, ``claude_task_state`` (for format_completion_text,
-    clear_wait_header, set_last_status — write methods called by mutation paths),
+    clear_wait_header — write methods called by mutation paths),
     ``build_subagent_label``, ``get_subagent_names``, ``add_subagent``,
     ``remove_subagent``, ``clear_subagents``, ``clear_claude_task_window``,
     ``IDLE_STATUS_TEXT``, ``ClaudeTaskItem``, ``ClaudeTaskSnapshot``

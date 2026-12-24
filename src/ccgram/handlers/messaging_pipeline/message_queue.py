@@ -39,10 +39,12 @@ from ...window_resolver import resolve_window_alias
 from ...multiplexer.window_liveness import is_window_live, reset_window_liveness
 from ...utils import task_done_callback
 from ...tts import TtsSynthesisError, get_synthesizer, prepare_tts_text
-from ...window_query import is_tool_calls_hidden
+from ...window_query import is_ephemeral_tools, is_tool_calls_hidden
+from ..status import live_card
 from ..status.status_bubble import (
     clear_status_message,
     convert_status_to_content,
+    keep_status_last,
     process_status_clear,
     process_status_update,
 )
@@ -70,7 +72,6 @@ from .tool_batch import (
     flush_batch,
     flush_if_active,
     has_active_batch,
-    has_ephemeral_active_batch,
     is_batch_eligible,
     process_tool_event,
     ToolEventResult,
@@ -610,6 +611,27 @@ async def _handle_tool_task(
     return DispatchResult(0, DeliveryOutcome.DELIVERED)
 
 
+def _record_live_progress(user_id: int, task: ContentTask) -> bool:
+    """Fold progress into the live card; True when it needs no own message.
+
+    In the default ephemeral mode tool calls and thoughts exist only on the
+    card, so they cost no Telegram call here. The other modes keep posting them
+    and the card just counts the steps.
+    """
+    if task.content_type not in ("tool_use", "tool_result", "thinking"):
+        return False
+    ephemeral = is_ephemeral_tools(task.window_id)
+    key = (user_id, thread_key(task.thread_id))
+    text = "\n".join(task.parts)
+    if task.content_type == "tool_use":
+        live_card.record_step(
+            key, task.window_id, text if ephemeral else "", task.tool_name
+        )
+    elif task.content_type == "thinking" and ephemeral:
+        live_card.record_thought(key, task.window_id, text)
+    return ephemeral
+
+
 async def _handle_content_task(
     client: TelegramClient,
     user_id: int,
@@ -632,6 +654,8 @@ async def _handle_content_task(
         task.window_id
     ):
         return DispatchResult(0, DeliveryOutcome.INTENTIONALLY_DROPPED)
+    if _record_live_progress(user_id, task):
+        return DispatchResult(0, DeliveryOutcome.INTENTIONALLY_DROPPED)
 
     if is_batch_eligible(task):
         return await _handle_tool_task(client, user_id, task, queue, dispatch_state)
@@ -646,6 +670,10 @@ async def _handle_content_task(
     dispatch_state.merged_receipts = merged_task.delivery_receipts[original_receipts:]
     dispatch_state.retry_task = merged_task
     outcome = await _process_content_task(client, user_id, merged_task)
+    if outcome is DeliveryOutcome.DELIVERED and task.content_type == "text":
+        await keep_status_last(
+            client, user_id, thread_key(task.thread_id), from_user=task.role == "user"
+        )
     return DispatchResult(merge_count, outcome)
 
 
@@ -707,17 +735,13 @@ async def _dispatch(
                 client, user_id, ct, queue, lock, dispatch_state
             )
         case StatusUpdateTask() as st:
-            # Suppress status polls while an ephemeral tool batch owns the
-            # bubble — the batch itself is the activity indicator. Flushing
-            # to insert a status bubble causes a visible flicker (formatted
-            # tool calls vanish, plain status appears, then the assistant
-            # text replaces that).
-            if has_ephemeral_active_batch(user_id, thread_key(st.thread_id)):
-                # Drop any siblings the coalescer would have consumed so
-                # the next poll cycle sees a clean queue.
-                _, dropped = await _coalesce_status_updates(queue, st, lock, user_id)
-                for _ in range(dropped):
-                    queue.task_done()
+            # An open tool batch shows activity by itself. Closing it for every
+            # poll would post a new batch message per tool call.
+            if (
+                st.transient
+                and not live_card.is_finished(st.text or "")
+                and has_active_batch(user_id, thread_key(st.thread_id))
+            ):
                 return DispatchResult(0, DeliveryOutcome.INTENTIONALLY_DROPPED)
             await _flush_batch_for_task(user_id, st, client)
             collapsed_task, dropped = await _coalesce_status_updates(
@@ -834,6 +858,9 @@ async def _dispatch_with_retry(
             except RetryAfter as exc:
                 state.task = _retry_task_for_state(dispatch_state, state.task)
                 telegram_delay = retry_after_seconds(exc)
+                live_card.note_flood(
+                    thread_router.resolve_chat_id(user_id, state.task.thread_id)
+                )
                 if _is_transient_status_task(state.task):
                     _status_suppressed_until[user_id] = max(
                         _status_suppressed_until.get(user_id, 0.0),
@@ -1065,6 +1092,11 @@ async def _process_content_task(
     if await _try_edit_tool_result(client, user_id, chat_id, tkey, task):
         return DeliveryOutcome.DELIVERED
 
+    # An echo of what the user typed at the desk is not news to them.
+    extra = {
+        **send_kwargs(task.thread_id),
+        **({"disable_notification": True} if task.role == "user" else {}),
+    }
     first_part = True
     last_msg_id: int | None = None
     for part in task.parts:
@@ -1085,9 +1117,7 @@ async def _process_content_task(
         else:
             first_part = False
 
-        sent = await rate_limit_send_message(
-            client, chat_id, part, **send_kwargs(task.thread_id)
-        )
+        sent = await rate_limit_send_message(client, chat_id, part, **extra)
 
         if sent:
             last_msg_id = sent.message_id

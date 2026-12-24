@@ -322,65 +322,11 @@ class TestUpdateStatusActiveLine:
             mock_tm.capture_pane = AsyncMock(return_value="pane text")
             mock_tr.resolve_chat_id.return_value = 42
             mock_tr.get_display_name.return_value = "test"
-            mock_cts.get_subagent_names = MagicMock(return_value=[])
-            mock_cts.build_subagent_label = MagicMock()
             await _update_status(bot, 1, "@0", thread_id=100, _window=w)
             mock_enqueue.assert_called_once()
             assert mock_enqueue.call_args.kwargs["transient"] is True
             mock_emoji.assert_called()
-            mock_cts.set_last_status.assert_called_once()
-
-    async def test_subagent_label_appended(self):
-        bot = AsyncMock(spec=Bot)
-        w = _make_window()
-        status = _make_status(raw_text="Working", is_interactive=False)
-
-        with (
-            patch("ccgram.handlers.polling.window_tick.apply.tmux_manager") as mock_tm,
-            patch("ccgram.handlers.polling.window_tick.apply.window_query"),
-            patch("ccgram.handlers.polling.window_tick.apply.thread_router") as mock_tr,
-            patch(
-                "ccgram.handlers.polling.window_tick.apply.get_interactive_window",
-                return_value=None,
-            ),
-            patch(
-                "ccgram.handlers.polling.window_tick.observe._parse_with_pyte",
-                return_value=status,
-            ),
-            patch(
-                "ccgram.handlers.polling.window_tick.apply.enqueue_status_update",
-                new_callable=AsyncMock,
-            ) as mock_enqueue,
-            patch(
-                "ccgram.handlers.polling.window_tick.apply.update_topic_emoji",
-                new_callable=AsyncMock,
-            ),
-            patch(
-                "ccgram.handlers.polling.window_tick.apply._send_typing_throttled",
-                new_callable=AsyncMock,
-            ),
-            patch(
-                "ccgram.handlers.polling.window_tick.apply.claude_task_state"
-            ) as mock_cts,
-            patch("ccgram.handlers.polling.window_tick.apply.get_provider_for_window"),
-            patch(
-                "ccgram.handlers.polling.window_tick.apply.get_subagent_names",
-                return_value=["subagent-1"],
-            ),
-            patch(
-                "ccgram.handlers.polling.window_tick.apply.build_subagent_label",
-                return_value="1 subagent",
-            ),
-        ):
-            mock_tm.find_window_by_id = AsyncMock(return_value=w)
-            mock_tm.capture_pane = AsyncMock(return_value="pane text")
-            mock_tr.resolve_chat_id.return_value = 42
-            mock_tr.get_display_name.return_value = "test"
-            mock_cts.clear_wait_header = MagicMock()
-            mock_cts.set_last_status = MagicMock()
-            await _update_status(bot, 1, "@0", thread_id=100, _window=w)
-            enqueue_call = mock_enqueue.call_args
-            assert "1 subagent" in str(enqueue_call)
+            mock_cts.clear_wait_header.assert_called_once_with("@0")
 
 
 class TestMaybeCheckPassiveShell:

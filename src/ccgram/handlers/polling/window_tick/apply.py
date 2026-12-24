@@ -20,11 +20,7 @@ from telegram.constants import ChatAction
 from telegram.error import BadRequest, TelegramError
 
 from .... import window_query
-from ....claude_task_state import (
-    build_subagent_label,
-    claude_task_state,
-    get_subagent_names,
-)
+from ....claude_task_state import claude_task_state
 from ....config import config
 from ....providers import get_provider_for_window
 from ....telegram_client import PTBTelegramClient
@@ -54,6 +50,7 @@ from ...messaging_pipeline.message_sender import (
     safe_send,
 )
 from ...recovery.recovery_banner import RecoveryBanner, render_banner
+from ...status.status_bubble import settle_idle_card
 from ...status.topic_emoji import update_topic_emoji
 from ..polling_state import (
     lifecycle_strategy,
@@ -141,7 +138,7 @@ async def _transition_to_idle(
     await update_topic_emoji(client, chat_id, thread_id, "idle", display)
     lc.clear_autoclose_timer(user_id, thread_id)
     lc.clear_typing_state(user_id, thread_id)
-    if not send_status:
+    if not send_status and not settle_idle_card(user_id, thread_id):
         return
     await enqueue_status_update(
         client,
@@ -435,19 +432,13 @@ async def _apply_active_transition(
     lc = runtime.lifecycle if runtime is not None else lifecycle_strategy
     if decision.send_status:
         claude_task_state.clear_wait_header(window_id)
-        claude_task_state.set_last_status(window_id, decision.status_text or "")
         ps.mark_seen_status(window_id)
         await _send_typing_throttled(bot, user_id, thread_id, runtime=runtime)
-        subagent_names = get_subagent_names(window_id)
-        display_status = decision.status_text or ""
-        if subagent_names:
-            label = build_subagent_label(subagent_names)
-            display_status = f"{display_status} ({label})"
         await enqueue_status_update(
             PTBTelegramClient(bot),
             user_id,
             window_id,
-            display_status,
+            decision.status_text or "",
             thread_id=thread_id,
             transient=True,
         )

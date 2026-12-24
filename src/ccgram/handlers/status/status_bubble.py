@@ -12,7 +12,9 @@ Status-bar Row 1: [⎋ Esc] [📸 Screenshot] [📄 Last] [📥 Get File].
 from __future__ import annotations
 
 import contextlib
+import json
 import time
+from pathlib import Path
 
 import structlog
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -24,6 +26,7 @@ from ...expandable_quote import format_expandable_quote
 from ...telegram_client import TelegramClient
 from ...telegram_rate_limiter import NO_RETRY_RATE_LIMIT_ARGS
 from ...thread_router import thread_router
+from ...utils import atomic_write_json
 from ...window_state_ports.pane_state import PaneProjection, list_pane_projections
 
 from ..callback_tokens import compact_callback_data
@@ -42,6 +45,7 @@ from ..messaging_pipeline.message_task import (
     StatusUpdateTask,
     thread_key,
 )
+from . import live_card
 
 logger = structlog.get_logger()
 
@@ -52,10 +56,64 @@ logger = structlog.get_logger()
 
 # Status message tracking: (user_id, thread_key) -> (message_id, window_id, last_text, chat_id)
 _status_msg_info: dict[tuple[int, int], tuple[int, str, str, int]] = {}
+# Where that record is kept between runs; None until ``load_status_messages``.
+_status_store: Path | None = None
 _backlog_status_cache: dict[tuple[int, int, str], tuple[float, str]] = {}
 _BACKLOG_STATUS_THROTTLE_SECONDS = 15.0
 SEVERE_BACKLOG_COUNT = 100
 SEVERE_BACKLOG_AGE_SECONDS = 300.0
+
+
+def load_status_messages(path: Path) -> None:
+    """Adopt the status messages a previous run left on screen.
+
+    Without the record a restart orphans every card: the old "Working" message
+    stays in the topic for good and a second one appears under it.
+    """
+    global _status_store
+    _status_store = path
+    try:
+        raw = json.loads(path.read_text())
+        records = {
+            (int(user), int(thread)): (int(msg), str(window), str(text), int(chat))
+            for user, thread, msg, window, text, chat in raw
+        }
+    except OSError, ValueError, TypeError:
+        return
+    for key, record in records.items():
+        _status_msg_info.setdefault(key, record)
+
+
+def _track(key: tuple[int, int], record: tuple[int, str, str, int]) -> None:
+    previous = _status_msg_info.get(key)
+    _status_msg_info[key] = record
+    # A ticking card is not worth a disk write; which message it is and whether
+    # its turn is over are.
+    if (
+        previous is None
+        or previous[0] != record[0]
+        or live_card.is_live(previous[2]) != live_card.is_live(record[2])
+    ):
+        _save_status_messages()
+
+
+def _untrack(key: tuple[int, int]) -> tuple[int, str, str, int] | None:
+    record = _status_msg_info.pop(key, None)
+    if record is not None:
+        _save_status_messages()
+    return record
+
+
+def _save_status_messages() -> None:
+    if _status_store is None:
+        return
+    try:
+        atomic_write_json(
+            _status_store,
+            [[*key, *record] for key, record in _status_msg_info.items()],
+        )
+    except OSError:
+        logger.warning("Could not persist status messages", path=str(_status_store))
 
 
 # ---------------------------------------------------------------------------
@@ -206,8 +264,7 @@ def _get_idle_history(
     # Lazy: command_history → messaging_pipeline → status forms a cycle.
     from ..command_history import get_history
 
-    first_line = status_text.split("\n", 1)[0]
-    if first_line != IDLE_STATUS_TEXT:
+    if not status_text.startswith(IDLE_STATUS_TEXT):
         return None
     return get_history(user_id, thread_id_or_0, limit=2) or None
 
@@ -396,13 +453,13 @@ async def send_status_text(
                 rate_limit_args=NO_RETRY_RATE_LIMIT_ARGS,
             )
             if success:
-                _status_msg_info[skey] = (msg_id, window_id, text, stored_chat_id)
+                _track(skey, (msg_id, window_id, text, stored_chat_id))
                 return
             # Edit failed — original message may still exist server-side.
             # Best-effort delete to avoid an orphan before creating a replacement.
             with contextlib.suppress(TelegramError):
                 await client.delete_message(chat_id=stored_chat_id, message_id=msg_id)
-            _status_msg_info.pop(skey, None)
+            _untrack(skey)
         else:
             await clear_status_message(client, user_id, thread_id_or_0)
 
@@ -412,10 +469,12 @@ async def send_status_text(
         text,
         message_thread_id=thread_id,
         reply_markup=keyboard,
+        # Only answers are worth a notification.
+        disable_notification=True,
         rate_limit_args=NO_RETRY_RATE_LIMIT_ARGS,
     )
     if msg is not None:
-        _status_msg_info[skey] = (msg.message_id, window_id, text, chat_id)
+        _track(skey, (msg.message_id, window_id, text, chat_id))
 
 
 async def clear_status_message(
@@ -424,8 +483,7 @@ async def clear_status_message(
     thread_id_or_0: int = 0,
 ) -> None:
     """Delete the status message for a user."""
-    skey = (user_id, thread_id_or_0)
-    info = _status_msg_info.pop(skey, None)
+    info = _untrack((user_id, thread_id_or_0))
     if info:
         msg_id, _, _, chat_id = info
         try:
@@ -445,8 +503,7 @@ async def convert_status_to_content(
 
     Returns the message_id if converted successfully, None otherwise.
     """
-    skey = (user_id, thread_id_or_0)
-    info = _status_msg_info.pop(skey, None)
+    info = _untrack((user_id, thread_id_or_0))
     if not info:
         return None
 
@@ -468,6 +525,45 @@ async def convert_status_to_content(
     return None
 
 
+async def keep_status_last(
+    client: TelegramClient,
+    user_id: int,
+    thread_id_or_0: int,
+    *,
+    from_user: bool = False,
+) -> None:
+    """Put the status message back under a text that was just delivered.
+
+    A live card is only removed: the next poll draws it again if the agent is
+    still working. A finished one is posted again below the answer, so the
+    topic ends with its buttons, unless the text is a new prompt.
+    """
+    key = (user_id, thread_id_or_0)
+    live_card.hold(key)
+    info = _status_msg_info.get(key)
+    if info is None:
+        return
+    _, window_id, text, _ = info
+    await clear_status_message(client, user_id, thread_id_or_0)
+    if not from_user and not live_card.is_live(text):
+        await send_status_text(client, user_id, thread_id_or_0, window_id, text)
+
+
+def settle_idle_card(user_id: int, thread_id: int | None) -> bool:
+    """Whether an idle topic still shows a working card that must be closed.
+
+    The Stop hook normally closes it. A missed hook, or a restart in the middle
+    of a turn, leaves "Working" on screen with nobody left to correct it. An
+    idle topic also has no turn to continue, so a leftover one is dropped here.
+    """
+    key = (user_id, thread_key(thread_id))
+    info = _status_msg_info.get(key)
+    if info is not None and live_card.is_live(info[2]):
+        return True
+    live_card.forget(key)
+    return False
+
+
 # ---------------------------------------------------------------------------
 # Status task processors (called by message_queue worker)
 # ---------------------------------------------------------------------------
@@ -480,20 +576,30 @@ async def process_status_update(
 ) -> None:
     """Update the status bubble in place."""
     tkey = thread_key(task.thread_id)
-    status_text = format_claude_task_status(task.window_id, task.text)
+    key = (user_id, tkey)
+    text = task.text or ""
+    live = task.transient and not live_card.is_finished(text)
+    chat_id = thread_router.resolve_chat_id(user_id, tkey or None)
+    if live:
+        if live_card.is_held(key) or not live_card.may_refresh(chat_id, key):
+            return
+        text = live_card.render_live(key, task.window_id, text)
+    elif live_card.is_finished(text):
+        text = live_card.render_finished(key, text)
+    status_text = format_claude_task_status(task.window_id, text)
 
     if not status_text:
         await clear_status_message(client, user_id, tkey)
         return
 
     backlog_line, severe = format_backlog_status(user_id, tkey, task.window_id)
+    if backlog_line:
+        status_text = f"{status_text}\n{backlog_line}"
+    shown = _status_msg_info.get(key)
+    if live and (shown is None or shown[2] != status_text):
+        live_card.note_refresh(chat_id, key)
     await send_status_text(
-        client,
-        user_id,
-        tkey,
-        task.window_id,
-        f"{status_text}\n{backlog_line}" if backlog_line else status_text,
-        backlog_severe=severe,
+        client, user_id, tkey, task.window_id, status_text, backlog_severe=severe
     )
 
 
@@ -517,6 +623,7 @@ async def process_status_clear(
             backlog_severe=severe,
         )
         return
+    live_card.forget((user_id, tkey))
     await clear_status_message(client, user_id, tkey)
 
 
@@ -535,5 +642,4 @@ def clear_status_msg_info(user_id: int, thread_id: int | None = None) -> None:
     with the registry would pop the entry before the worker runs, preventing
     the actual Telegram delete.
     """
-    skey = (user_id, thread_key(thread_id))
-    _status_msg_info.pop(skey, None)
+    _untrack((user_id, thread_key(thread_id)))
