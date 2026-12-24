@@ -35,7 +35,7 @@ from .delivery_contract import (
     settled_prefix,
     settled_run_offset,
 )
-from .event_reader import read_new_events
+from .event_reader import drop_read_events, read_new_events
 from .idle_tracker import IdleTracker
 from .monitor_state import BacklogSkipIntent, MonitorState, TrackedSession
 from .providers import get_provider_for_window, registry  # noqa: F401 (used by test patches)
@@ -618,6 +618,11 @@ class SessionMonitor:
             except _CallbackError:
                 logger.exception("Hook event callback error for %s", event.event_type)
 
+        if drop_read_events(config.events_file, self.state.events_offset):
+            self.state.events_offset = 0
+            self.state.save()
+            logger.info("Emptied the fully read hook event log")
+
     async def _load_current_session_map(
         self, raw: dict | None = None
     ) -> dict[str, dict[str, str]]:
@@ -913,7 +918,8 @@ class SessionMonitor:
                     else {w.window_id for w in all_windows if w.topic_eligible}
                 )
                 if all_windows is None:
-                    logger.warning(
+                    # The status poll reports the outage, once.
+                    logger.debug(
                         "Multiplexer listing unavailable; skipping window reconciliation"
                     )
                 else:

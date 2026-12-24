@@ -1,4 +1,6 @@
 import json
+import os
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -613,6 +615,60 @@ class TestPruneSessionMap:
 
         result = json.loads(session_map_file.read_text())
         assert "ccgram:@5" not in result
+
+
+class TestAbandonedHerdrEntries:
+    """Herdr targets may come back, so absence alone never drops an entry."""
+
+    IDS = {
+        name: "herdr-session-v1-" + char * 64
+        for name, char in zip(
+            ("live", "old", "gone_file", "fresh", "bound"), "abcde", strict=True
+        )
+    }
+
+    @pytest.fixture
+    def entries(self, mgr: SessionManager, tmp_path, monkeypatch):
+        map_file = tmp_path / "session_map.json"
+        raw = {}
+        for name, window_id in self.IDS.items():
+            transcript = tmp_path / f"{name}.jsonl"
+            if name != "gone_file":
+                transcript.write_text("{}")
+                age = 0 if name == "fresh" else 8 * 86400
+                os.utime(transcript, (time.time() - age, time.time() - age))
+            raw[f"herdr:{window_id}"] = {
+                "session_id": name,
+                "transcript_path": str(transcript),
+            }
+            window_store.window_states[window_id] = WindowState(session_id=name)
+        map_file.write_text(json.dumps(raw))
+        monkeypatch.setattr("ccgram.session.config.session_map_file", map_file)
+        monkeypatch.setattr("ccgram.session.config.multiplexer_name", "herdr")
+        thread_router.bind_thread(1, 2, self.IDS["bound"], chat_id=3)
+        clock = SimpleNamespace(now=1000.0)
+        monkeypatch.setattr("ccgram.session_map.time.monotonic", lambda: clock.now)
+
+        def left(after: float, *live: str) -> set[str]:
+            clock.now += after
+            session_map_sync.prune_session_map({self.IDS[name] for name in live})
+            kept = json.loads(map_file.read_text())
+            return {entry["session_id"] for entry in kept.values()}
+
+        return left
+
+    def test_dropped_once_missed_twice_and_unused_for_a_week(self, entries) -> None:
+        assert entries(0, "live") == set(self.IDS)
+        assert entries(60, "live") == set(self.IDS), "checked once an hour"
+        assert entries(3600, "live") == {"live", "fresh", "bound"}
+        assert set(window_store.window_states) == {
+            self.IDS[name] for name in ("live", "fresh", "bound")
+        }
+
+    def test_a_session_seen_in_between_starts_over(self, entries) -> None:
+        entries(0, "live")
+        assert entries(3600, "live", "old", "gone_file") == set(self.IDS)
+        assert entries(3600, "live") == set(self.IDS)
 
 
 class TestSessionMapEntryMayExist:

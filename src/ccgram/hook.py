@@ -1321,6 +1321,8 @@ def _write_event(
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
                 f.write(event_line + "\n")
+                # Inside the lock: the bot empties a fully read log under it.
+                f.flush()
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
     except OSError:

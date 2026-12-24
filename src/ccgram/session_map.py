@@ -410,6 +410,19 @@ def _dead_session_map_entries(
     ]
 
 
+# A Herdr entry outlives its window, because an absent target may come back. It is
+# dropped once two checks an hour apart missed it and its transcript is this old.
+_HERDR_PRUNE_INTERVAL = 3600.0
+_HERDR_ENTRY_TTL = 7 * 86400.0
+
+
+def _is_abandoned(entry: object) -> bool:
+    """Whether nothing was written to the entry's transcript for a week."""
+    path = entry.get("transcript_path") if isinstance(entry, dict) else None
+    mtime = _transcript_mtime(path) if isinstance(path, str) and path else None
+    return mtime is None or time.time() - mtime > _HERDR_ENTRY_TTL
+
+
 def _remove_dead_session_map_entries(
     raw: dict[str, Any], dead_entries: list[tuple[str, str]], window_store: Any
 ) -> bool:
@@ -451,6 +464,8 @@ class SessionMapSync:
 
     def __init__(self, *, schedule_save: Callable[[], None]) -> None:
         self._schedule_save: Callable[[], None] = schedule_save
+        self._next_herdr_prune = 0.0
+        self._absent_herdr_keys: set[str] = set()
 
     # ------------------------------------------------------------------
     # Public: async read/sync methods
@@ -660,14 +675,41 @@ class SessionMapSync:
     # Public: sync read/write methods
     # ------------------------------------------------------------------
 
+    def _abandoned_entries(
+        self, raw: dict[str, Any], dead_entries: list[tuple[str, str]]
+    ) -> list[tuple[str, str]]:
+        """The absent Herdr entries that nothing can still need."""
+        # Lazy: thread_router proxy wired by SessionManager constructor
+        from .thread_router import thread_router
+
+        bound = {
+            canonical_window_id(wid)
+            for wid in thread_router.all_bound_window_ids()
+            if wid
+        }
+        missed_before = self._absent_herdr_keys
+        self._absent_herdr_keys = {key for key, _window_id in dead_entries}
+        return [
+            (key, window_id)
+            for key, window_id in dead_entries
+            if key in missed_before
+            and canonical_window_id(window_id) not in bound
+            and not _creation_in_flight(window_id)
+            and _is_abandoned(raw[key])
+        ]
+
     def prune_session_map(self, live_window_ids: set[str]) -> None:
-        """Remove stale tmux session-map entries, preserving Herdr targets."""
+        """Remove entries of dead windows; Herdr targets only once abandoned."""
         # A Herdr target is a durable session digest, not a current locator.
         # Its absence from one ``agent.list`` snapshot can be a move, restart,
-        # reconnect, or event-loss gap; only a guarded action may classify it
-        # unresolved/ambiguous. Never prune it from hook persistence.
-        if config.multiplexer_name == "herdr":
-            return
+        # reconnect, or event-loss gap, so absence alone never removes it. A
+        # session resumed after removal gets its entry back from the hook.
+        herdr = config.multiplexer_name == "herdr"
+        if herdr:
+            now = time.monotonic()
+            if now < self._next_herdr_prune:
+                return
+            self._next_herdr_prune = now + _HERDR_PRUNE_INTERVAL
 
         map_file = config.session_map_file
         if not map_file.exists():
@@ -683,6 +725,8 @@ class SessionMapSync:
                     if raw is None:
                         return
                     dead_entries = _dead_session_map_entries(raw, live_window_ids)
+                    if herdr:
+                        dead_entries = self._abandoned_entries(raw, dead_entries)
                     if not dead_entries:
                         return
                     # Lazy: same cycle + wiring contract as _prefer_existing_primary.

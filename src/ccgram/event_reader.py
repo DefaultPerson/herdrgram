@@ -4,9 +4,10 @@ Pure I/O: reads new lines from events.jsonl by byte offset, parses them as
 HookEvent objects, and returns both the events and the new offset. The caller
 is responsible for persisting the offset (e.g., in MonitorState).
 
-Key function: read_new_events().
+Key functions: read_new_events(), and drop_read_events() which keeps the log small.
 """
 
+import fcntl
 import json
 from pathlib import Path
 
@@ -17,6 +18,30 @@ from .hooks.state_files import StateFileValidationError, parse_event_record
 from .providers.base import HookEvent
 
 logger = structlog.get_logger()
+
+
+# Hook events are read once, so a log this large holds only history.
+_COMPACT_BYTES = 1024 * 1024
+
+
+def drop_read_events(path: Path, offset: int) -> bool:
+    """Empty the log once it is large and everything up to its end was read.
+
+    Hooks append under the same lock, so an event written meanwhile either
+    makes the size differ from *offset* or lands in the emptied file.
+    """
+    if offset < _COMPACT_BYTES:
+        return False
+    try:
+        with path.open("r+b") as log:
+            fcntl.flock(log, fcntl.LOCK_EX)
+            if log.seek(0, 2) != offset:
+                return False
+            log.truncate(0)
+    except OSError:
+        logger.debug("Could not compact events file %s", path)
+        return False
+    return True
 
 
 async def read_new_events(

@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from ccgram.event_reader import read_new_events
+from ccgram import event_reader
+from ccgram.event_reader import drop_read_events, read_new_events
 from ccgram.providers.base import HookEvent
 
 
@@ -122,3 +123,26 @@ async def test_returns_hook_event_dataclass(tmp_path: Path) -> None:
     assert ev.window_key == "ccgram:@5"
     assert ev.session_id == "abc-123"
     assert ev.timestamp == pytest.approx(1234567890.0)
+
+
+async def test_large_log_is_emptied_only_when_fully_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(event_reader, "_COMPACT_BYTES", 300)
+    path = tmp_path / "events.jsonl"
+    _write_event(path, "Stop", "ccgram:@0", "sess-1")
+    _, offset = await read_new_events(path, 0)
+    assert not drop_read_events(path, offset), "still small"
+
+    for _ in range(3):
+        _write_event(path, "Stop", "ccgram:@0", "sess-1")
+    _, offset = await read_new_events(path, 0)
+    _write_event(path, "Stop", "ccgram:@0", "unread")
+    assert not drop_read_events(path, offset)
+
+    events, offset = await read_new_events(path, offset)
+    assert [event.session_id for event in events] == ["unread"]
+    assert drop_read_events(path, offset)
+    _write_event(path, "Stop", "ccgram:@0", "after")
+    events, _ = await read_new_events(path, 0)
+    assert [event.session_id for event in events] == ["after"]
