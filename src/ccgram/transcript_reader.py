@@ -59,16 +59,29 @@ class _GenerationCheck(NamedTuple):
 _MARKER_BYTES = 128
 
 
+# A transcript is re-verified on every append and long sessions reach hundreds of
+# megabytes, so above this size the digest covers evenly spaced blocks instead of
+# every byte. A replaced or shifted transcript still differs in nearly all of them.
+_FULL_DIGEST_BYTES = 4 * 1024 * 1024
+_DIGEST_BLOCK_BYTES = 16 * 1024
+_DIGEST_BLOCKS = 64
+
+
 def _prefix_digest(file_path: Path, size: int) -> bytes:
+    """Fingerprint the first ``size`` bytes, at a bounded cost for large files."""
+    if size <= _FULL_DIGEST_BYTES:
+        spans = [(0, size)]
+    else:
+        last_start = size - _DIGEST_BLOCK_BYTES
+        spans = [
+            (last_start * index // (_DIGEST_BLOCKS - 1), _DIGEST_BLOCK_BYTES)
+            for index in range(_DIGEST_BLOCKS)
+        ]
     digest = hashlib.sha256()
     with file_path.open("rb") as transcript:
-        remaining = size
-        while remaining:
-            chunk = transcript.read(min(64 * 1024, remaining))
-            if not chunk:
-                break
-            digest.update(chunk)
-            remaining -= len(chunk)
+        for start, length in spans:
+            transcript.seek(start)
+            digest.update(transcript.read(length))
     return digest.digest()
 
 

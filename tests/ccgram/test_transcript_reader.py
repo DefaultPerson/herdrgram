@@ -1,12 +1,18 @@
 """Tests for transcript reader offset handling."""
 
 import os
+import random
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from ccgram.idle_tracker import IdleTracker
 from ccgram.monitor_state import BacklogSkipIntent, MonitorState, TrackedSession
-from ccgram.transcript_reader import TranscriptReader, _StableRead
+from ccgram.transcript_reader import (
+    _FULL_DIGEST_BYTES,
+    TranscriptReader,
+    _prefix_digest,
+    _StableRead,
+)
 
 
 def test_clear_session_cancels_pending_skip_barrier(tmp_path) -> None:
@@ -488,3 +494,23 @@ async def test_replaced_smaller_transcript_resumes_from_eof_no_replay(
     tracked = state.get_session("sess-replaced")
     assert tracked is not None
     assert tracked.parsed_offset == session_file.stat().st_size
+
+
+def test_large_transcript_fingerprint_sees_replacement_but_not_an_append(
+    tmp_path,
+) -> None:
+    size = _FULL_DIGEST_BYTES + 100_000
+    original = random.Random(1).randbytes(size)
+    session_file = tmp_path / "transcript.jsonl"
+    session_file.write_bytes(original)
+    before = _prefix_digest(session_file, size)
+
+    session_file.write_bytes(original + b"appended line\n")
+    assert _prefix_digest(session_file, size) == before
+
+    session_file.write_bytes(random.Random(2).randbytes(size))
+    assert _prefix_digest(session_file, size) != before
+
+    # One line inserted early shifts everything behind it.
+    session_file.write_bytes(original[:70_000] + b"inserted\n" + original[70_000:])
+    assert _prefix_digest(session_file, size) != before
