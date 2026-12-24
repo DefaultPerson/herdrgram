@@ -2,11 +2,11 @@
 
 import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 import httpx
 import structlog
-from telegram.error import NetworkError, TimedOut
+from telegram.error import BadRequest, NetworkError, TimedOut
 from telegram.request import HTTPXRequest
 
 logger = structlog.get_logger()
@@ -20,6 +20,27 @@ _RESET_WARN_INTERVAL_S: float = 30.0
 # a laptop link (WiFi roam, NAT rebind, VPN rekey) and PTB recovers on the next
 # request, so it is logged at info; only a sustained run warrants a warning.
 _WARN_AFTER_CONSECUTIVE_RESETS: int = 3
+
+_DOWNLOAD_ATTEMPTS = 3
+_DOWNLOAD_RETRY_DELAY_S = 0.5
+
+
+async def retry_download[T](fetch: Callable[[], Awaitable[T]]) -> T:
+    """Run a file download, again if the network fails.
+
+    Only for reads: a request that timed out may still have been carried out.
+    """
+    attempt = 1
+    while True:
+        try:
+            return await fetch()
+        except NetworkError as exc:
+            # BadRequest is a NetworkError in PTB, but it is Telegram's answer.
+            if isinstance(exc, BadRequest) or attempt >= _DOWNLOAD_ATTEMPTS:
+                raise
+            logger.info("Telegram download failed, retrying: %s", exc)
+        attempt += 1
+        await asyncio.sleep(_DOWNLOAD_RETRY_DELAY_S)
 
 
 class ResilientPollingHTTPXRequest(HTTPXRequest):

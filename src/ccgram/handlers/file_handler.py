@@ -12,17 +12,20 @@ Key handlers:
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+import contextlib
 import structlog
 import re
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from telegram import Message, Update
 from telegram.constants import ChatAction
 from telegram.error import TelegramError
 from ..config import config
 from ..telegram_client import PTBTelegramClient
+from ..telegram_request import retry_download
 from ..window_query import view_window
 from .telegram_origin import send_telegram_to_window
 from ..thread_router import thread_router
@@ -38,8 +41,8 @@ _UPLOAD_DIR = ".ccgram-uploads"
 
 _MAX_FILENAME_BYTES = 200
 
-# Max file size in bytes (50 MB — Telegram Bot API limit for getFile)
-_MAX_FILE_SIZE = 50 * 1024 * 1024
+# The Bot API gives bots no larger files (getFile).
+_MAX_FILE_SIZE = 20 * 1024 * 1024
 
 _FILENAME_PUNCT = frozenset("._-")
 
@@ -129,6 +132,13 @@ def _generate_photo_filename(file_unique_id: str) -> str:
     return f"photo_{timestamp}_{short_id}.jpg"
 
 
+def _too_large(size_label: str, size: int) -> str:
+    return (
+        f"\u274c {size_label} too large ({size / (1024 * 1024):.1f} MB). "
+        f"Telegram gives bots files up to {_MAX_FILE_SIZE // (1024 * 1024)} MB."
+    )
+
+
 def _resolve_upload_dir(
     user_id: int, thread_id: int | None, chat_id: int | None = None
 ) -> tuple[str | None, Path | None, str | None]:
@@ -163,12 +173,12 @@ async def _download_and_save(
     """
     # Pre-download size check
     if file_size is not None and file_size > _MAX_FILE_SIZE:
-        size_mb = file_size / (1024 * 1024)
-        await safe_reply(
-            message,
-            f"\u274c {size_label} too large ({size_mb:.1f} MB). Maximum {_MAX_FILE_SIZE // (1024 * 1024)} MB.",
-        )
+        await safe_reply(message, _too_large(size_label, file_size))
         return None
+
+    async def fetch(target: Path) -> None:
+        file = await message.get_bot().get_file(file_id)
+        await file.download_to_drive(target)
 
     try:
         upload_path.mkdir(parents=True, exist_ok=True)
@@ -182,26 +192,24 @@ async def _download_and_save(
             logger.error("Path traversal attempt blocked: %s", filename)
             await safe_reply(message, "\u274c Invalid filename.")
             return None
-        dest = _unique_dest(dest)
-        filename = dest.name
-        file = await message.get_bot().get_file(file_id)
-        await file.download_to_drive(str(dest))
-        # Post-download size check (file_size can be None from Telegram API)
-        actual_size = dest.stat().st_size
-        if actual_size > _MAX_FILE_SIZE:
-            dest.unlink(missing_ok=True)
-            size_mb = actual_size / (1024 * 1024)
-            await safe_reply(
-                message,
-                f"\u274c {size_label} too large ({size_mb:.1f} MB). Maximum {_MAX_FILE_SIZE // (1024 * 1024)} MB.",
-            )
-            return None
+        # The agent must never find a partial file, so it is moved into place whole.
+        with TemporaryDirectory(prefix=".download-", dir=upload_path) as staging:
+            staged = Path(staging) / "file"
+            await retry_download(lambda: fetch(staged))
+            # Post-download size check (file_size can be None from Telegram API)
+            actual_size = staged.stat().st_size
+            if actual_size > _MAX_FILE_SIZE:
+                await safe_reply(message, _too_large(size_label, actual_size))
+                return None
+            # Chosen only now: another upload may have taken the name meanwhile.
+            dest = _unique_dest(dest)
+            staged.rename(dest)
     except (OSError, TelegramError) as e:
         logger.error("Failed to save %s: %s", size_label.lower(), e)
         await safe_reply(message, "\u274c Failed to save file.")
         return None
 
-    return filename
+    return dest.name
 
 
 async def _upload_and_notify(
@@ -223,7 +231,9 @@ async def _upload_and_notify(
         await safe_reply(message, f"\u274c {error}")
         return
 
-    await message.chat.send_action(ChatAction.TYPING)
+    # Best effort: a network error here must not drop the upload.
+    with contextlib.suppress(TelegramError):
+        await message.chat.send_action(ChatAction.TYPING)
 
     saved_name = await _download_and_save(
         message, upload_path, filename, file_id, file_size, size_label

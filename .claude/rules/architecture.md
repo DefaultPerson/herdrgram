@@ -84,7 +84,7 @@ Backend-neutral terminal-multiplexer seam (mirrors the `providers/` seam). Calle
 - `session_resolver.py` — JSONL session resolution + message history extraction.
 - `state_persistence.py` — atomic/debounced JSON persistence for `state.json`.
 - `status_cmd.py` — `ccgram status`.
-- `telegram_request.py` — resilient long-polling helpers (custom HTTPX transport).
+- `telegram_request.py` — resilient long-polling helpers (custom HTTPX transport) and `retry_download`, which repeats a file download after a network failure.
 - `thread_router.py` — thread bindings, display names, reverse index, chat ID resolution. Constructed by `SessionManager`; module-level `thread_router` is a proxy.
 - `toolbar_config.py` — per-provider button grids from TOML.
 - `topic_state_registry.py` — registry for per-topic/per-window cleanup functions with self-registration decorator and `register_bound()` for instance methods.

@@ -195,6 +195,19 @@ class TestHandleVoiceMessage:
         )
         assert context.user_data == {}
 
+    async def test_typing_failure_keeps_the_voice_note(
+        self, voice_env: SimpleNamespace
+    ) -> None:
+        update = _make_update()
+        update.message.get_bot.return_value.send_chat_action.side_effect = (
+            TelegramError("timed out")
+        )
+        context = MagicMock(user_data={})
+
+        await voice_handler.handle_voice_message(update, context)
+
+        assert context.user_data[VOICE_PENDING][(_CHAT_ID, 1)] == _TRANSCRIPT
+
     async def test_autosend_stops_if_transcription_cannot_be_posted(
         self, voice_env: SimpleNamespace
     ) -> None:

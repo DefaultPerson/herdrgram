@@ -16,12 +16,14 @@ Key handler:
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING
 import structlog
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import ChatAction
 from telegram.error import TelegramError
 from ...config import config
+from ...telegram_request import retry_download
 from ...thread_router import thread_router
 from ...whisper import get_transcriber
 from ...whisper.base import TranscriptionResult, WhisperTranscriber
@@ -73,10 +75,13 @@ def _build_voice_keyboard(message_id: int) -> InlineKeyboardMarkup:
 
 async def _download_voice(message: Message, file_id: str) -> bytes | None:
     """Download voice audio from Telegram. Returns bytes or None on error."""
-    try:
+
+    async def fetch() -> bytes:
         file = await message.get_bot().get_file(file_id)
-        audio_bytearray = await file.download_as_bytearray()
-        return bytes(audio_bytearray)
+        return bytes(await file.download_as_bytearray())
+
+    try:
+        return await retry_download(fetch)
     except TelegramError as e:
         logger.warning("Failed to download voice message: %s", e)
         await safe_reply(message, "❌ Failed to download voice message.")
@@ -243,11 +248,13 @@ async def handle_voice_message(
     if audio_bytes is None:
         return
 
-    await message.get_bot().send_chat_action(
-        chat_id=message.chat.id,
-        message_thread_id=message.message_thread_id,
-        action=ChatAction.TYPING,
-    )
+    # Best effort: a network error here must not drop the voice note.
+    with contextlib.suppress(TelegramError):
+        await message.get_bot().send_chat_action(
+            chat_id=message.chat.id,
+            message_thread_id=message.message_thread_id,
+            action=ChatAction.TYPING,
+        )
     # Posted before the model runs and edited in place afterwards. A local
     # decode outlives the typing indicator, so without this the topic is silent
     # for the length of the recording and the user records again into the gap.

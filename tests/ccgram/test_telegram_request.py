@@ -6,12 +6,38 @@ import tomllib
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from telegram.error import Conflict, NetworkError, TimedOut
+from telegram.error import BadRequest, Conflict, NetworkError, RetryAfter, TimedOut
 from telegram.request import HTTPXRequest
 
 from ccgram.bot import create_bot
 from ccgram.telegram_rate_limiter import CCGramAIORateLimiter
-from ccgram.telegram_request import ResilientPollingHTTPXRequest
+from ccgram import telegram_request
+from ccgram.telegram_request import ResilientPollingHTTPXRequest, retry_download
+
+
+@pytest.mark.parametrize(
+    ("failures", "attempts", "succeeds"),
+    [
+        ([TimedOut(), NetworkError("reset")], 3, True),
+        ([TimedOut()] * 3, 3, False),
+        ([BadRequest("file is too big")], 1, False),
+        ([RetryAfter(1)], 1, False),
+    ],
+)
+async def test_a_download_is_repeated_only_after_a_network_failure(
+    failures: list[Exception],
+    attempts: int,
+    succeeds: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(telegram_request, "_DOWNLOAD_RETRY_DELAY_S", 0)
+    fetch = AsyncMock(side_effect=[*failures, "data"])
+    if succeeds:
+        assert await retry_download(fetch) == "data"
+    else:
+        with pytest.raises(type(failures[-1])):
+            await retry_download(fetch)
+    assert fetch.await_count == attempts
 
 
 class TestResilientPollingHTTPXRequest:

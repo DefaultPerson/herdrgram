@@ -2,10 +2,16 @@
 
 import re
 import unicodedata
+from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from telegram.error import TelegramError, TimedOut
 
+from ccgram import telegram_request
+from ccgram.handlers import file_handler
 from ccgram.handlers.file_handler import (
     _generate_photo_filename,
     _sanitize_caption,
@@ -188,3 +194,83 @@ class TestGeneratePhotoFilename:
     def test_format(self) -> None:
         result = _generate_photo_filename("ABCDEFGHIJKLMNOP")
         assert re.match(r"^photo_\d{8}_\d{6}_ABCDEFGH\.jpg$", result)
+
+
+@pytest.fixture
+def upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[SimpleNamespace]:
+    """A bound topic whose session works in tmp_path."""
+    monkeypatch.setattr(telegram_request, "_DOWNLOAD_RETRY_DELAY_S", 0)
+    folder = tmp_path / ".ccgram-uploads"
+    with (
+        patch.object(
+            file_handler, "_resolve_upload_dir", return_value=("@0", folder, None)
+        ),
+        patch.object(file_handler.config, "is_user_allowed", return_value=True),
+        patch.object(
+            file_handler,
+            "send_telegram_to_window",
+            new_callable=AsyncMock,
+            return_value=(True, ""),
+        ) as send,
+        patch.object(file_handler, "ack_reaction", new_callable=AsyncMock),
+        patch.object(file_handler, "safe_reply", new_callable=AsyncMock) as reply,
+    ):
+        yield SimpleNamespace(folder=folder, send=send, reply=reply)
+
+
+def _media_update(kind: str, download: object, **media: object) -> MagicMock:
+    fields = {"file_id": "fid", "file_unique_id": "unique-id", "file_size": 5}
+    message = MagicMock(
+        photo=None, document=None, audio=None, video=None, video_note=None, caption=None
+    )
+    setattr(message, kind, SimpleNamespace(**(fields | media)))
+    message.chat.send_action = AsyncMock()
+    message.get_bot.return_value.get_file = AsyncMock(
+        return_value=SimpleNamespace(download_to_drive=download)
+    )
+    return MagicMock(effective_user=SimpleNamespace(id=1), message=message)
+
+
+async def _write(path: Path) -> None:
+    path.write_bytes(b"whole")
+
+
+async def test_a_broken_download_is_repeated_and_leaves_no_partial_file(
+    upload: SimpleNamespace,
+) -> None:
+    upload.folder.mkdir()
+    (upload.folder / "report.txt").write_bytes(b"earlier upload")
+    attempts = 0
+
+    async def download(path: Path) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            path.write_bytes(b"part")
+            raise TimedOut
+        path.write_bytes(b"whole")
+
+    update = _media_update("document", download, file_name="report.txt")
+    update.message.chat.send_action.side_effect = TelegramError("timed out")
+    await file_handler.handle_document_message(update, MagicMock())
+
+    assert {p.name: p.read_bytes() for p in upload.folder.iterdir()} == {
+        "report.txt": b"earlier upload",
+        "report_1.txt": b"whole",
+    }
+    upload.send.assert_awaited_once()
+
+
+async def test_a_download_that_keeps_failing_is_reported(
+    upload: SimpleNamespace,
+) -> None:
+    download = AsyncMock(side_effect=TimedOut)
+    await file_handler.handle_document_message(
+        _media_update("document", download, file_name="report.txt"), MagicMock()
+    )
+
+    assert not list(upload.folder.iterdir())
+    upload.send.assert_not_awaited()
+    assert upload.reply.await_args.args[1] == "❌ Failed to save file."
