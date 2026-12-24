@@ -40,6 +40,10 @@ class ContentTask:
     source_checkpoint: int | None = None
     enqueued_monotonic: float = field(default_factory=time.monotonic, compare=False)
     is_backlog_notice: bool = False
+    # Text that only narrates the work in progress; see ``turn_text``.
+    is_comment: bool = False
+    # What a tool call is for, in the agent's own words.
+    label: str = ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -6,9 +6,12 @@ a permanent message. A topic now carries a single card with the same shape for
 all of them::
 
     ⚙️ Working · 2m 10s · 14 steps
-    💭 the latest thought
-    📖 read: `src/foo.py`
-    💻 bash: `make test`
+    💬 The parser is fixed, running the tests now.
+    💻 Run the parser tests
+
+The middle line is the last thing the agent said or thought, the bottom one
+what it is doing about it. Nothing older is kept: the card answers "what is it
+doing now", and the answer itself comes as a message.
 
 This module owns what the card says and how often it may change; sending,
 editing and deleting the message stay in ``status_bubble``.
@@ -28,8 +31,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from ...claude_task_state import build_subagent_label, get_subagent_names
 from ...expandable_quote import EXPANDABLE_QUOTE_END, EXPANDABLE_QUOTE_START
@@ -42,7 +44,7 @@ COMPACTING = "🗜 Compacting context"
 _LIVE_HEADERS = (WORKING, WAITING, COMPACTING)
 _FINISHED_PREFIXES = (IDLE_STATUS_TEXT, "✓ Done")
 
-_MAX_LINES = 5
+_COMMENT_PREFIX = "💬 "
 _THOUGHT_PREFIX = "💭 "
 _MAX_THOUGHT = 160
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -76,7 +78,13 @@ class Turn:
     window_id: str
     started: float
     steps: int = 0
-    lines: deque[str] = field(default_factory=lambda: deque(maxlen=_MAX_LINES))
+    said: str = ""
+    step: str = ""
+
+    def say(self, line: str) -> None:
+        """Show *line*; the step before it is over."""
+        self.said = line
+        self.step = ""
 
 
 _turns: dict[CardKey, Turn] = {}
@@ -113,11 +121,19 @@ def record_step(
     turn = _turn(key, window_id)
     turn.steps += 1
     if tool_name not in _TASK_TOOLS and text:
-        turn.lines.append(text)
+        turn.step = text
+
+
+def record_comment(key: CardKey, window_id: str, text: str) -> None:
+    """Show what the agent just told the user about its work."""
+    if is_held(key) and key not in _turns:
+        return
+    if text.strip():
+        _turn(key, window_id).say(f"{_COMMENT_PREFIX}{text.strip()}")
 
 
 def record_thought(key: CardKey, window_id: str, text: str) -> None:
-    """Show the latest thought, replacing one that nothing has followed yet."""
+    """Show the latest thought."""
     if is_held(key) and key not in _turns:
         return
     plain = text.replace(EXPANDABLE_QUOTE_START, "").replace(EXPANDABLE_QUOTE_END, "")
@@ -126,10 +142,7 @@ def record_thought(key: CardKey, window_id: str, text: str) -> None:
         return
     if len(plain) > _MAX_THOUGHT:
         plain = plain[:_MAX_THOUGHT].rstrip() + "…"
-    lines = _turn(key, window_id).lines
-    if lines and lines[-1].startswith(_THOUGHT_PREFIX):
-        lines.pop()
-    lines.append(f"{_THOUGHT_PREFIX}{plain}")
+    _turn(key, window_id).say(f"{_THOUGHT_PREFIX}{plain}")
 
 
 def forget(key: CardKey) -> None:
@@ -212,7 +225,8 @@ def render_live(key: CardKey, window_id: str, raw_status: str) -> str:
     subagents = build_subagent_label(get_subagent_names(window_id))
     if subagents:
         parts.append(subagents)
-    return "\n".join([" · ".join(parts), *turn.lines])
+    lines = [" · ".join(parts), turn.said, turn.step]
+    return "\n".join(line for line in lines if line)
 
 
 def render_finished(key: CardKey, text: str) -> str:

@@ -269,6 +269,28 @@ class TestAutoCreatedTopic:
         _no_pacing.assert_not_awaited()
 
 
+async def test_the_replay_is_a_conversation_not_a_log(
+    client: FakeTelegramClient, _no_pacing: AsyncMock, backfill_10: None
+) -> None:
+    """Tool output used to fill the ten messages and bury the last answer."""
+    work = [{"role": "assistant", "text": "output", "content_type": "tool_result"}] * 30
+    note = {
+        "role": "assistant",
+        "text": "looking",
+        "content_type": "text",
+        "phase": "commentary",
+    }
+    transcript = [*_messages(2), *work, note]
+    seam = _transcript(transcript, len(transcript), _FakeMonitor())
+    with seam[0], seam[1], seam[2]:
+        await topic_backfill.backfill_new_topic(client, CHAT, THREAD, WINDOW)
+    assert _texts(_no_pacing) == [
+        "⏮ Full history loaded: 2 messages",
+        "👤 message 0",
+        "message 1",
+    ]
+
+
 class TestWindowPickerBind:
     """Binding an existing session into a topic the user already opened."""
 

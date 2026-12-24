@@ -21,17 +21,16 @@ history of its own on screen and would show some of it twice.
 
 from __future__ import annotations
 
-from typing import Any
-
 import structlog
 
 from ... import session_query
 from ...config import config
-from ...expandable_quote import EXPANDABLE_QUOTE_END, EXPANDABLE_QUOTE_START
 from ...session_monitor import get_active_monitor
 from ...telegram_client import TelegramClient
 from ...window_state_ports import identity_state
 from ..messaging_pipeline.message_sender import rate_limit_send_message
+from ..messaging_pipeline.turn_text import conversation
+from ..response_builder import build_response_parts
 
 logger = structlog.get_logger()
 
@@ -49,17 +48,6 @@ def backfill_enabled() -> bool:
     byte-identical to upstream while it is off.
     """
     return config.topic_backfill_messages > 0
-
-
-def _format_backfill_message(message: dict[str, Any]) -> str:
-    """Render one replayed transcript message the way ``/history`` does."""
-    text = str(message.get("text", ""))
-    text = text.replace(EXPANDABLE_QUOTE_START, "").replace(EXPANDABLE_QUOTE_END, "")
-    if message.get("role") == "user":
-        return f"👤 {text}"
-    if message.get("content_type") == "thinking":
-        return f"\U0001f9e0 Thinking…\n{text}"
-    return text
 
 
 async def mark_live_from_eof(window_id: str) -> int | None:
@@ -102,7 +90,11 @@ async def backfill_new_topic(
     # the two cannot overlap. Callers must reach here with no await between
     # the bind and this call, or a poll tick could deliver live in between.
     upto = await mark_live_from_eof(window_id)
-    messages, total = await session_query.get_recent_messages(window_id, end_byte=upto)
+    transcript, _ = await session_query.get_recent_messages(window_id, end_byte=upto)
+    # Prompts and answers only. Tool output is most of a transcript, and ten
+    # entries of it say nothing about where the session stands.
+    messages = conversation(transcript)
+    total = len(messages)
     if total == 0:
         # A session that has said nothing yet needs no header about how much of
         # nothing was skipped; live delivery starts on its first line.
@@ -119,12 +111,12 @@ async def backfill_new_topic(
     # exactly the burst Telegram's per-chat limit exists to refuse.
     await rate_limit_send_message(client, chat_id, header, message_thread_id=thread_id)
     for message in tail:
-        await rate_limit_send_message(
-            client,
-            chat_id,
-            _format_backfill_message(message),
-            message_thread_id=thread_id,
-        )
+        for part in build_response_parts(
+            str(message["text"]), True, role=str(message["role"])
+        ):
+            await rate_limit_send_message(
+                client, chat_id, part, message_thread_id=thread_id
+            )
     logger.info(
         "Replayed %d of %d transcript message(s) into thread %d for window %s",
         shown,

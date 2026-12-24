@@ -12,10 +12,12 @@ from pathlib import Path
 import structlog
 
 from ... import session_query
+from ...providers.base import PHASE_QUEUED
 from ...session_monitor import NewMessage
 from ...telegram_client import TelegramClient, unwrap_bot
 from ...telegram_draft import DRAFT_UNSET, DraftStream
 from ...user_preferences import user_preferences
+from ...window_query import is_ephemeral_tools
 from ..interactive import (
     INTERACTIVE_TOOL_NAMES,
     clear_interactive_mode,
@@ -27,6 +29,7 @@ from ..interactive import (
 from ..response_builder import build_response_parts
 from ..telegram_origin import consume_telegram_injection
 from .message_queue import enqueue_content_message, get_message_queue
+from .turn_text import live_turn
 
 logger = structlog.get_logger()
 
@@ -172,6 +175,19 @@ async def handle_new_message(msg: NewMessage, client: TelegramClient) -> None:  
             window_id=window_id, session_id=msg.session_id
         )
 
+        turn = live_turn(user_id, window_id)
+        comment = turn.comment
+        is_progress = msg.is_complete and turn.is_progress(
+            role=msg.role,
+            content_type=msg.content_type,
+            phase=msg.phase,
+            text=msg.text,
+        )
+        # The sender knows what they typed. It is here for ``turn`` alone: the
+        # next text answers it.
+        if msg.phase == PHASE_QUEUED:
+            continue
+
         if (
             msg.is_complete
             and msg.role == "user"
@@ -188,6 +204,17 @@ async def handle_new_message(msg: NewMessage, client: TelegramClient) -> None:  
                 continue
 
         if msg.tool_name in INTERACTIVE_TOOL_NAMES and msg.content_type == "tool_use":
+            if comment and is_ephemeral_tools(window_id):
+                # It explains the choice, and so far only the card showed it.
+                await enqueue_content_message(
+                    client=client,
+                    user_id=user_id,
+                    window_id=window_id,
+                    parts=build_response_parts(comment, True),
+                    thread_id=thread_id,
+                    chat_id=chat_id,
+                    source_session_id=msg.session_id,
+                )
             set_interactive_mode(user_id, window_id, thread_id, chat_id=chat_id)
             queue = get_message_queue(user_id)
             if queue:
@@ -234,6 +261,8 @@ async def handle_new_message(msg: NewMessage, client: TelegramClient) -> None:  
                 thread_id=thread_id,
                 chat_id=chat_id,
                 source_session_id=msg.session_id,
+                is_comment=is_progress and msg.content_type == "text",
+                label=msg.label,
             )
 
             await _update_window_offset(user_id, window_id)

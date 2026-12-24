@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -119,8 +120,28 @@ async def test_tool_calls_and_thoughts_cost_no_telegram_calls(client, clock) -> 
     await _poll(client)
     assert _methods(client) == ["send_message"]
     assert "50 steps" in _shown()
-    assert _shown().splitlines()[-1] == "tool 49"
-    assert len(_shown().splitlines()) == 6
+    assert _shown().splitlines()[1:] == ["💭 thought number 49", "tool 49"]
+
+
+async def test_comments_live_on_the_card_and_answers_in_the_chat(client, clock) -> None:
+    await _deliver(client, _content("tool_use", "💻 **bash**: `ls`"))
+    await _deliver(client, replace(_content("text", "Now the tests."), is_comment=True))
+    assert client.calls == []
+    await _poll(client)
+    assert _shown().splitlines()[1:] == ["💬 Now the tests."]
+
+    clock.value += 60
+    tool = replace(
+        _content("tool_use", "💻 **bash**: `make test`"),
+        tool_name="Bash",
+        label="Run the\nunit tests",
+    )
+    await _deliver(client, tool)
+    await _poll(client)
+    assert _shown().splitlines()[1:] == ["💬 Now the tests.", "💻 Run the unit tests"]
+
+    await _deliver(client, _content("text", "All green."))
+    assert "All green." in [call.kwargs.get("text") for call in client.calls]
 
 
 async def test_spinner_seconds_do_not_edit_the_card(client, clock) -> None:

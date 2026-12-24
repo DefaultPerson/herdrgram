@@ -750,6 +750,7 @@ class TranscriptReader:
                 is_complete=entry.is_complete,
                 content_type=entry.content_type,
                 phase=entry.phase,
+                label=entry.label,
                 tool_use_id=entry.tool_use_id,
                 role=entry.role,
                 tool_name=entry.tool_name,

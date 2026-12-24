@@ -10,6 +10,7 @@ from ccgram.handlers.telegram_origin import (
     clear_pending_telegram_injections,
     remember_telegram_injection,
 )
+from ccgram.handlers.messaging_pipeline import turn_text
 from ccgram.session_monitor import NewMessage
 
 
@@ -39,6 +40,7 @@ def _make_msg(
 @pytest.fixture(autouse=True)
 def _clear_pending_telegram_injections() -> Iterator[None]:
     clear_pending_telegram_injections()
+    turn_text._live.clear()
     for task in message_routing._draft_expiry_tasks.values():
         task.cancel()
     message_routing._draft_expiry_tasks.clear()
@@ -263,3 +265,38 @@ async def test_telegram_echo_is_suppressed_only_for_its_origin_topic(bot, mock_d
 
     mock_deps["eq"].assert_awaited_once()
     assert mock_deps["eq"].call_args.kwargs["user_id"] == 200
+
+
+async def test_commentary_is_marked_and_the_answer_is_not(bot, mock_deps):
+    await handle_new_message(_make_msg(text="checking", phase="commentary"), bot)
+    await handle_new_message(_make_msg(text="done"), bot)
+    flags = [call.kwargs["is_comment"] for call in mock_deps["eq"].await_args_list]
+    assert flags == [True, False]
+
+
+async def test_a_queued_prompt_is_not_shown_but_its_reply_is(bot, mock_deps):
+    await handle_new_message(_make_msg(content_type="tool_use", text="bash"), bot)
+    mock_deps["eq"].reset_mock()
+    await handle_new_message(
+        _make_msg(text="how is it going?", role="user", phase="queued"), bot
+    )
+    mock_deps["eq"].assert_not_awaited()
+    await handle_new_message(_make_msg(text="halfway", phase="commentary"), bot)
+    assert mock_deps["eq"].await_args.kwargs["is_comment"] is False
+
+
+@pytest.mark.parametrize("ephemeral", [True, False])
+async def test_the_comment_before_a_question_is_sent_once(bot, mock_deps, ephemeral):
+    await handle_new_message(_make_msg(text="two ways", phase="commentary"), bot)
+    mock_deps["eq"].reset_mock()
+    mock_deps["hui"].return_value = True
+    mock_deps["brp"].side_effect = lambda text, *_: [text]
+    with patch.object(message_routing, "is_ephemeral_tools", return_value=ephemeral):
+        await handle_new_message(
+            _make_msg(
+                content_type="tool_use", tool_name="AskUserQuestion", text="which?"
+            ),
+            bot,
+        )
+    sent = [call.kwargs["parts"] for call in mock_deps["eq"].await_args_list]
+    assert sent == ([["two ways"]] if ephemeral else [])

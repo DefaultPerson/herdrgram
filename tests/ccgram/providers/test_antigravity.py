@@ -889,3 +889,27 @@ class TestAntigravityLiveCliSchema:
 
         idle = provider.parse_terminal_status("Antigravity CLI 1.5.27\n> \n")
         assert idle is None
+
+
+@pytest.mark.parametrize(
+    ("tool_calls", "phase", "labels"),
+    [
+        (
+            [{"name": "run_command", "args": {"toolSummary": '"Check the logs"'}}],
+            "commentary",
+            ["Check the logs"],
+        ),
+        ([], None, []),
+    ],
+    ids=["working", "answer"],
+)
+def test_text_with_tool_calls_is_commentary(tool_calls, phase, labels) -> None:
+    entry = {
+        "type": "PLANNER_RESPONSE",
+        "source": "MODEL",
+        "content": "On it.",
+        "tool_calls": tool_calls,
+    }
+    messages, _ = AntigravityProvider().parse_transcript_entries([entry], {})
+    assert messages[0].phase == phase
+    assert [m.label for m in messages[1:]] == labels

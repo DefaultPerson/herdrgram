@@ -210,6 +210,8 @@ class ClaudeProvider:
                 tool_use_id=e.tool_use_id,
                 tool_name=e.tool_name,
                 timestamp=e.timestamp,
+                phase=e.phase,
+                label=e.label,
             )
             for e in parsed
         ]

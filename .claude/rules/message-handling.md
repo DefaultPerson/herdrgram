@@ -23,7 +23,7 @@ Polling: 1s interval for all active windows. Send layer rate-limits to avoid flo
 
 Dedup: worker compares `last_text` on status updates; identical content skips the edit.
 
-While the agent works the status message is the live card (`status/live_card.py`). In the default tool mode tool calls, tool results and thoughts only update that card and are settled as `INTENTIONALLY_DROPPED`; `/verbose` keeps them as messages. After a delivered answer the card is re-sent below it (`keep_status_last`). Everything except answers and prompts is sent with `disable_notification`. The status message id persists to `~/.ccgram/status_messages.json`, so a restart edits the old message instead of leaving it behind.
+While the agent works the status message is the live card (`status/live_card.py`). In the default tool mode tool calls, tool results, thoughts and progress remarks (`ContentTask.is_comment`, decided in `turn_text.py`) only update that card and are settled as `INTENTIONALLY_DROPPED`; `/verbose` keeps them as messages. After a delivered answer the card is re-sent below it (`keep_status_last`). Everything except answers and prompts is sent with `disable_notification`. The status message id persists to `~/.ccgram/status_messages.json`, so a restart edits the old message instead of leaving it behind.
 
 ## Rate Limiting
 

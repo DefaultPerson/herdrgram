@@ -297,6 +297,7 @@ class SessionResolver:
                 "text": e.text,
                 "content_type": e.content_type,
                 "timestamp": e.timestamp,
+                "phase": e.phase,
             }
             for e in agent_messages
         ]

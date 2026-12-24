@@ -102,6 +102,8 @@ _MCP_PREFIX_RE = re.compile(r"^mcp__[^_]+__(.+)$")
 _WHITESPACE_RE = re.compile(r"\s+")
 
 _MAX_COMPACT_ARG = 50
+# A description is prose, so it may take a second line on a phone.
+_MAX_LABEL = 100
 
 # Case-folded index over every TOOL_EMOJI key, so genuine case-insensitive
 # lookup works (e.g. "TASKCREATE" → "TaskCreate"), not just round-trips on
@@ -165,3 +167,8 @@ def format_tool_line(name: str, summary: str) -> str:
     if trimmed:
         return f"{emoji} **{display_name}**: `{trimmed}`"
     return f"{emoji} **{display_name}**"
+
+
+def describe_tool_call(name: str, label: str) -> str:
+    """Build a tool-call line from the agent's own description of the call."""
+    return f"{tool_emoji(name)} {compact_arg(label, _MAX_LABEL)}"

@@ -20,6 +20,7 @@ from typing import Any
 from ccgram.expandable_quote import EXPANDABLE_QUOTE_START, format_expandable_quote
 from ccgram.tool_format import format_tool_line
 
+from .providers.base import PHASE_COMMENTARY, PHASE_QUEUED
 from .utils import shorten_path
 
 
@@ -46,6 +47,8 @@ class ParsedEntry:
     tool_name: str | None = (
         None  # For tool_use entries, the tool name (e.g. "AskUserQuestion")
     )
+    phase: str | None = None  # providers.base.PHASE_*; None for a plain message
+    label: str = ""  # For tool_use entries, the agent's own description of the call
 
 
 @dataclass
@@ -154,6 +157,9 @@ class TranscriptParser:
         r"<(bash-input|bash-stdout|bash-stderr|local-command-caveat|system-reminder|"
         r"teammate-message|agent-message|cross-session-message|task-notification)"
     )
+    # Claude Code wraps long pasted input in this tag; the text inside is the
+    # user's own.
+    _RE_PASTE_TAGS = re.compile(r"</?pasted_content\b[^>]*>\n?")
 
     @staticmethod
     def _format_edit_diff(old_string: str, new_string: str) -> str:
@@ -325,7 +331,7 @@ class TranscriptParser:
         if msg_type == "user" and text:
             stdout_match = cls._RE_LOCAL_STDOUT.search(text)
             if stdout_match:
-                stdout = stdout_match.group(1).strip()
+                stdout = cls._RE_ANSI.sub("", stdout_match.group(1)).strip()
                 cmd_match = cls._RE_COMMAND_NAME.search(text)
                 cmd = cmd_match.group(1) if cmd_match else None
                 return ParsedMessage(
@@ -406,6 +412,14 @@ class TranscriptParser:
 
         return format_expandable_quote(text)
 
+    @staticmethod
+    def _call_label(input_data: Any) -> str:
+        """Return the agent's own one-line description of a tool call, if any."""
+        if not isinstance(input_data, dict):
+            return ""
+        label = input_data.get("description")
+        return label.strip() if isinstance(label, str) else ""
+
     # ── Per-block handlers ────────────────────────────────────────────────────
 
     @classmethod
@@ -453,6 +467,7 @@ class TranscriptParser:
                 tool_use_id=tool_id or None,
                 timestamp=timestamp,
                 tool_name=name,
+                label=cls._call_label(inp),
             )
         )
         return entries
@@ -605,6 +620,7 @@ class TranscriptParser:
         state: "_ParseState",
         timestamp: str | None,
         cwd: str | None,
+        phase: str | None = None,
     ) -> list[ParsedEntry]:
         """Handle all content blocks in an assistant entry."""
         entries: list[ParsedEntry] = []
@@ -624,6 +640,7 @@ class TranscriptParser:
                             text=t,
                             content_type="text",
                             timestamp=timestamp,
+                            phase=phase,
                         )
                     )
                     has_text = True
@@ -660,8 +677,14 @@ class TranscriptParser:
         content: list,
         state: "_ParseState",
         timestamp: str | None,
+        *,
+        injected: bool = False,
     ) -> list[ParsedEntry]:
-        """Handle all content blocks in a user entry."""
+        """Handle all content blocks in a user entry.
+
+        The text of an *injected* entry was written by Claude Code, not typed:
+        a skill's instructions, the summary a compacted session starts from.
+        """
         entries: list[ParsedEntry] = []
         user_text_parts: list[str] = []
 
@@ -677,10 +700,10 @@ class TranscriptParser:
                 if entry is not None:
                     entries.append(entry)
 
-            elif btype == "text":
+            elif btype == "text" and not injected:
                 t = cls._RE_ANSI.sub("", block.get("text", "")).strip()
                 if t and not cls._RE_SYSTEM_TAGS.search(t):
-                    user_text_parts.append(t)
+                    user_text_parts.append(cls._RE_PASTE_TAGS.sub("", t).strip())
 
         # Emit user text only if present and not local-command XML
         if user_text_parts:
@@ -698,6 +721,35 @@ class TranscriptParser:
                 )
 
         return entries
+
+    @classmethod
+    def _handle_queued_prompt(cls, data: dict) -> ParsedEntry | None:
+        """Return the prompt typed while Claude was busy, once it is picked up.
+
+        Claude Code records it as an attachment, not as a user message.
+        """
+        attachment = data.get("attachment")
+        if (
+            not isinstance(attachment, dict)
+            or attachment.get("type") != "queued_command"
+            or attachment.get("commandMode") != "prompt"
+            or attachment.get("isMeta")
+        ):
+            return None
+        prompt = attachment.get("prompt")
+        text = (
+            prompt if isinstance(prompt, str) else cls.extract_text_only(prompt or [])
+        )
+        text = cls._RE_PASTE_TAGS.sub("", text).strip()
+        if not text:
+            return None
+        return ParsedEntry(
+            role="user",
+            text=text,
+            content_type="text",
+            timestamp=cls.get_timestamp(data),
+            phase=PHASE_QUEUED,
+        )
 
     # ── Public entry point ────────────────────────────────────────────────────
 
@@ -731,6 +783,11 @@ class TranscriptParser:
 
         for data in entries:
             msg_type = cls.get_message_type(data)
+            if msg_type == "attachment":
+                queued = cls._handle_queued_prompt(data)
+                if queued is not None:
+                    result.append(queued)
+                continue
             if msg_type not in ("user", "assistant"):
                 continue
 
@@ -757,11 +814,28 @@ class TranscriptParser:
             state.last_cmd_name = None
 
             if msg_type == "assistant":
+                # More tool calls follow this text, so it is not the answer.
+                phase = (
+                    PHASE_COMMENTARY
+                    if message.get("stop_reason") == "tool_use"
+                    else None
+                )
                 result.extend(
-                    cls._handle_assistant_entry(content, state, entry_timestamp, cwd)
+                    cls._handle_assistant_entry(
+                        content, state, entry_timestamp, cwd, phase
+                    )
                 )
             elif msg_type == "user":
-                result.extend(cls._handle_user_entry(content, state, entry_timestamp))
+                result.extend(
+                    cls._handle_user_entry(
+                        content,
+                        state,
+                        entry_timestamp,
+                        injected=bool(
+                            data.get("isMeta") or data.get("isCompactSummary")
+                        ),
+                    )
+                )
 
         # Flush remaining pending tools at end.
         # Carry-over mode (monitor): keep pending, no extra entries emitted.

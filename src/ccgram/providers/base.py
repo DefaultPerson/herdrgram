@@ -21,6 +21,12 @@ from typing import Any, Literal, Protocol
 MessageRole = Literal["user", "assistant"]
 ContentType = Literal["text", "thinking", "tool_use", "tool_result", "local_command"]
 
+# ``AgentMessage.phase`` values the delivery layer acts on.
+# Text the agent wrote on the way to more tool calls ("now checking the logs").
+PHASE_COMMENTARY = "commentary"
+# A prompt typed while the agent was busy, reported when the agent picks it up.
+PHASE_QUEUED = "queued"
+
 # ── Shared validation ────────────────────────────────────────────────────
 # Alphanumeric + hyphens/underscores — rejects shell metacharacters.
 RESUME_ID_RE = re.compile(r"^[\w-]+$")
@@ -65,6 +71,8 @@ class AgentMessage:
     tool_use_id: str | None = None
     tool_name: str | None = None
     timestamp: str | None = None
+    # What a tool call is for, in the agent's own words, when it says so.
+    label: str = ""
 
 
 @dataclass(frozen=True, slots=True)

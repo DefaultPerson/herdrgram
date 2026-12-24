@@ -24,6 +24,7 @@ from ccgram.providers._jsonl import JsonlProvider
 from ccgram.providers.base import (
     AgentMessage,
     MessageRole,
+    PHASE_COMMENTARY,
     ProviderCapabilities,
     RESUME_ID_RE,
     ResumableSession,
@@ -667,6 +668,14 @@ def _format_antigravity_tool_summary(tool_name: str, args: Any, cwd: str | None)
     return next((v for v in args.values() if isinstance(v, str) and v.strip()), "")
 
 
+def _tool_call_label(args: Any) -> str:
+    """Return the agent's own one-line description of a tool call, if any."""
+    if not isinstance(args, dict):
+        return ""
+    label = _decode_arg(args.get("toolSummary"))
+    return label.strip() if isinstance(label, str) else ""
+
+
 def _strip_tool_timestamp_header(text: str) -> str:
     """Strip Antigravity's ``Created At / Completed At`` prefix from GENERIC results."""
     return _TOOL_TIMESTAMP_PREFIX_RE.sub("", text, count=1).strip()
@@ -765,6 +774,7 @@ def _parse_antigravity_tool_calls(
                 tool_name=tool_name,
                 tool_use_id=tool_id,
                 timestamp=timestamp or None,
+                label=_tool_call_label(tc.get("args")),
             )
         )
     return results
@@ -1044,6 +1054,12 @@ class AntigravityProvider(JsonlProvider):
                         role=role,
                         content_type="text",
                         timestamp=timestamp or None,
+                        # More tool calls follow this text: not the answer.
+                        phase=(
+                            PHASE_COMMENTARY
+                            if role == "assistant" and entry.get("tool_calls")
+                            else None
+                        ),
                     )
                 )
             if role == "assistant":

@@ -356,7 +356,7 @@ Set `CCGRAM_TOPIC_BACKFILL_MESSAGES=10` and every topic CCGram binds opens with 
 ⏮ 137 messages in this session, 127 skipped — last 10 below
 ```
 
-Then those ten messages in order, formatted as `/history` formats them: user turns prefixed `👤`, tool calls collapsed. A session short enough to fit reads `⏮ Full history loaded: 7 messages`, and one that has said nothing yet gets no header at all — a brand-new window has no history to report.
+Then those ten messages in order: your prompts, prefixed `👤`, and the agent's answers. Tool calls, their output, thoughts and progress remarks are neither replayed nor counted; `/history` still has them. A session short enough to fit reads `⏮ Full history loaded: 7 messages`, and one that has said nothing yet gets no header at all — a brand-new window has no history to report.
 
 This covers every path that binds a topic to a session for the first time: automatic adoption, the `/sync` repair of a deleted topic, an accepted on-demand offer, and the `/new` window picker. It deliberately does not cover resuming a session into a topic that was already showing the previous one — the dead-window recovery banner and `/resume` — because that topic already has history on screen and would show some of it twice.
 
@@ -386,10 +386,15 @@ While an agent works, its topic carries one live card, the same for every provid
 
 ```text
 ⚙️ Working · 2m 10s · 14 steps
-💭 the latest thought
-📖 read: `src/foo.py`
-💻 bash: `make test`
+💬 The parser is fixed, running the tests now.
+💻 Run the parser tests
 ```
+
+The middle line is the last thing the agent said (💬) or thought (💭), the bottom one its current step, in the agent's own words where it gives any (Claude, Antigravity) and as the command otherwise.
+
+Agents narrate between tool calls, and those remarks stay on the card. A remark becomes a message of its own when it is really an answer: it is longer than 500 characters, it is the first reply to something you sent while the agent was busy, or a question to you follows it.
+
+Text an agent's own machinery puts into the transcript is not shown at all: skill instructions, scheduled prompts, and the summary a compacted session continues from. A prompt of yours longer than 500 characters is folded into an expandable quote.
 
 Telegram has no tables, so a markdown table wider than a phone screen is sent as a list with one entry per row.
 
@@ -408,7 +413,7 @@ replies, approval prompts, recovery notices, or the `/toolbar` command.
 
 ## Tool-Call Visibility
 
-By default, tool calls and thoughts appear only on the live card described above and leave no messages behind. `/verbose` in a topic switches to a kept message per batch or per call. You can also suppress them globally or per-window when they create more noise than signal (e.g., during heavy file or grep work).
+By default, tool calls, thoughts and progress remarks appear only on the live card described above and leave no messages behind. `/verbose` in a topic switches to a kept message per batch or per call, and keeps the remarks too. You can also suppress them globally or per-window when they create more noise than signal (e.g., during heavy file or grep work).
 
 - **Global**: `CCGRAM_HIDE_TOOL_CALLS=true` or `--hide-tool-calls` makes the global default `hidden`.
 - **Per-window**: `/toolcalls` in a topic cycles `default → shown → hidden`. The per-window setting always wins over the global default.

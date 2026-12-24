@@ -34,6 +34,7 @@ from ...delivery_contract import (
 from ...telegram_client import TelegramClient
 from ...telegram_rate_limiter import retry_after_seconds
 from ...thread_router import thread_router
+from ...tool_format import describe_tool_call
 from ...topic_state_registry import topic_state
 from ...window_resolver import resolve_window_alias
 from ...multiplexer.window_liveness import is_window_live, reset_window_liveness
@@ -389,6 +390,8 @@ def _can_merge_tasks(base: ContentTask, candidate: MessageTask) -> bool:
         base.is_backlog_notice
         or candidate.is_backlog_notice
         or base.source_session_id != candidate.source_session_id
+        # A comment may be bound for the card, never for an answer's message.
+        or base.is_comment != candidate.is_comment
         or base.content_type != "text"
         or candidate.content_type != "text"
         or base.tool_use_id is not None
@@ -614,16 +617,25 @@ async def _handle_tool_task(
 def _record_live_progress(user_id: int, task: ContentTask) -> bool:
     """Fold progress into the live card; True when it needs no own message.
 
-    In the default ephemeral mode tool calls and thoughts exist only on the
-    card, so they cost no Telegram call here. The other modes keep posting them
-    and the card just counts the steps.
+    In the default ephemeral mode tool calls, thoughts and comments exist only
+    on the card, so they cost no Telegram call here. The other modes keep
+    posting them and the card just counts the steps.
     """
-    if task.content_type not in ("tool_use", "tool_result", "thinking"):
+    if not task.is_comment and task.content_type not in (
+        "tool_use",
+        "tool_result",
+        "thinking",
+    ):
         return False
     ephemeral = is_ephemeral_tools(task.window_id)
     key = (user_id, thread_key(task.thread_id))
     text = "\n".join(task.parts)
-    if task.content_type == "tool_use":
+    if task.is_comment:
+        if ephemeral:
+            live_card.record_comment(key, task.window_id, text)
+    elif task.content_type == "tool_use":
+        if task.label:
+            text = describe_tool_call(task.tool_name or "", task.label)
         live_card.record_step(
             key, task.window_id, text if ephemeral else "", task.tool_name
         )
@@ -1154,6 +1166,8 @@ async def enqueue_content_message(
     source_session_id: str | None = None,
     source_checkpoint: int | None = None,
     is_backlog_notice: bool = False,
+    is_comment: bool = False,
+    label: str = "",
 ) -> bool:
     """Enqueue a content message task and report whether it entered the queue."""
     if _is_ghost_window_task_at_enqueue(window_id):
@@ -1185,6 +1199,8 @@ async def enqueue_content_message(
             else (receipt.checkpoint if receipt is not None else None)
         ),
         is_backlog_notice=is_backlog_notice,
+        is_comment=is_comment,
+        label=label,
     )
     queue.put_nowait(task)
     return True

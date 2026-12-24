@@ -821,3 +821,97 @@ class TestParseEntries:
         assert not pending2
         tr = next(e for e in result2 if e.content_type == "tool_result")
         assert tr.tool_use_id == "tb"
+
+
+class TestWhoWroteIt:
+    """Text Claude Code put into the transcript itself is not a user message."""
+
+    @staticmethod
+    def _user(text: str, **fields) -> dict:
+        return {"type": "user", "message": {"content": text}, **fields}
+
+    @pytest.mark.parametrize("flag", ["isMeta", "isCompactSummary"])
+    def test_injected_text_is_dropped_but_tool_results_stay(self, flag: str):
+        injected = self._user("This session is being continued from", **{flag: True})
+        result = {
+            "type": "user",
+            flag: True,
+            "message": {
+                "content": [
+                    {"type": "text", "text": "instructions"},
+                    {"type": "tool_result", "tool_use_id": "t", "content": "ok"},
+                ]
+            },
+        }
+        entries, _ = TranscriptParser.parse_entries([injected, result])
+        assert [(e.role, e.content_type) for e in entries] == [
+            ("assistant", "tool_result")
+        ]
+
+    def test_paste_tags_are_removed(self):
+        text = 'see\n<pasted_content id="1f">\nlog\n</pasted_content id="1f">\n'
+        entries, _ = TranscriptParser.parse_entries([self._user(text)])
+        assert [e.text for e in entries] == ["see\nlog"]
+
+    @pytest.mark.parametrize(
+        ("fields", "expected"),
+        [
+            ({"commandMode": "prompt", "prompt": "and now?"}, ["and now?"]),
+            (
+                {
+                    "commandMode": "prompt",
+                    "prompt": [{"type": "text", "text": "look"}, {"type": "image"}],
+                },
+                ["look"],
+            ),
+            ({"commandMode": "task-notification", "prompt": "done"}, []),
+            ({"commandMode": "prompt", "prompt": "hi", "isMeta": True}, []),
+        ],
+        ids=["text", "blocks", "notification", "injected"],
+    )
+    def test_queued_prompts(self, fields: dict, expected: list[str]):
+        entry = {
+            "type": "attachment",
+            "attachment": {"type": "queued_command", **fields},
+        }
+        entries, _ = TranscriptParser.parse_entries([entry])
+        assert [e.text for e in entries] == expected
+        assert all(e.role == "user" and e.phase == "queued" for e in entries)
+
+    @pytest.mark.parametrize(
+        ("stop_reason", "phase"),
+        [("tool_use", "commentary"), ("end_turn", None), (None, None)],
+    )
+    def test_text_before_more_tool_calls_is_commentary(self, stop_reason, phase):
+        entry = {
+            "type": "assistant",
+            "message": {
+                "stop_reason": stop_reason,
+                "content": [{"type": "text", "text": "looking"}],
+            },
+        }
+        entries, _ = TranscriptParser.parse_entries([entry])
+        assert [e.phase for e in entries] == [phase]
+
+    def test_a_call_carries_its_description(self):
+        entry = {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "t",
+                        "name": "Bash",
+                        "input": {"command": "ls", "description": "List files"},
+                    }
+                ]
+            },
+        }
+        entries, _ = TranscriptParser.parse_entries([entry], {})
+        assert entries[0].label == "List files"
+        assert "ls" in entries[0].text
+
+    def test_command_output_has_no_terminal_colours(self):
+        text = "<local-command-stdout>\x1b[2mCompacted\x1b[22m</local-command-stdout>"
+        entries, _ = TranscriptParser.parse_entries([self._user(text)])
+        assert entries[0].text == "`Compacted`"
