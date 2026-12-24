@@ -150,6 +150,18 @@ def _truncate_quote_text(text: str) -> tuple[str, bool]:
     return "\n".join(built), True
 
 
+def _outer_breaks(segment: str) -> tuple[str, str]:
+    """The line breaks around a segment, which its conversion drops.
+
+    They set the neighbouring quote apart from the text.
+    """
+    body = segment.strip("\n")
+    if not body:
+        return segment, ""
+    before, after = segment.split(body, 1)
+    return before, after
+
+
 def convert_to_entities(text: str) -> tuple[str, list[TelegramEntity]]:
     """Convert markdown text with expandable quote sentinels to plain text + entities.
 
@@ -177,7 +189,7 @@ def convert_to_entities(text: str) -> tuple[str, list[TelegramEntity]]:
     result_text = ""
     result_entities: list[TelegramEntity] = []
 
-    for is_quote, segment in segments:
+    for index, (is_quote, segment) in enumerate(segments):
         if is_quote:
             quote_text, _was_truncated = _truncate_quote_text(segment)
             offset = _utf16_len(result_text)
@@ -192,6 +204,9 @@ def convert_to_entities(text: str) -> tuple[str, list[TelegramEntity]]:
             result_text += quote_text
         else:
             plain, entities = _convert_segment(segment)
+            before, after = _outer_breaks(segment)
+            if result_text:
+                result_text += before
             offset_shift = _utf16_len(result_text)
             for ent in entities:
                 result_entities.append(
@@ -204,6 +219,8 @@ def convert_to_entities(text: str) -> tuple[str, list[TelegramEntity]]:
                         custom_emoji_id=ent.custom_emoji_id,
                     )
                 )
+            if after and index < len(segments) - 1:
+                plain = plain.rstrip("\n") + after
             result_text += plain
 
     return result_text, result_entities

@@ -143,6 +143,31 @@ class TestConvertToEntities:
         assert "quote1" in text
         assert "quote2" in text
 
+    @pytest.mark.parametrize(
+        ("before", "after", "shown"),
+        [
+            ("Read 5 lines\n", "", "Read 5 lines\nquoted"),
+            ("**Latest**\n\n", "", "Latest\n\nquoted"),
+            ("- one\n- two\n\n", "", "⦁ one\n⦁ two\n\nquoted"),
+            ("", "\n\n**end**\n", "quoted\n\nend"),
+            ("a\n", "\n", "a\nquoted\n"),
+            ("a ", " b", "aquotedb"),
+        ],
+    )
+    def test_line_breaks_around_a_quote_stay(
+        self, before: str, after: str, shown: str
+    ) -> None:
+        text, entities = convert_to_entities(
+            f"{before}{EXP_START}quoted{EXP_END}{after}"
+        )
+        assert text == shown
+        quote = next(
+            e for e in entities if e.type == MessageEntity.EXPANDABLE_BLOCKQUOTE
+        )
+        assert _extract_utf16(text, quote.offset, quote.length) == "quoted"
+        for bold in (e for e in entities if e.type == MessageEntity.BOLD):
+            assert _extract_utf16(text, bold.offset, bold.length) in ("Latest", "end")
+
     def test_expandable_quote_with_formatting_around(self) -> None:
         md = f"**bold** {EXP_START}quoted{EXP_END} *italic*"
         text, entities = convert_to_entities(md)
