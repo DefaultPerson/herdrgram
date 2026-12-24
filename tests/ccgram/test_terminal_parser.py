@@ -1149,3 +1149,90 @@ class TestDetectRemoteControl:
         from ccgram.terminal_parser import detect_remote_control
 
         assert detect_remote_control([]) is False
+
+
+# Screens of Claude Code 2.1.354.
+_ASK_SCREEN = """\
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Model · Plan
+ ▝▝   ▝▝   ~/project
+
+
+❯ Call the AskUserQuestion tool right now with one question: 'Which database?' and two
+  options: Postgres and SQLite, each with a short description. After I answer, run the bash command: touch
+  /tmp/x/probe-file
+
+
+────────────────────────────────────────────────────────────
+  Ask · Database
+
+  Which database should the report use?
+  ❯ 1. Postgres
+       Full client/server RDBMS; better for concurrent writes, larger datasets and production use.
+    2. SQLite
+       Embedded single-file database; zero setup, ideal for local or single-user reports.
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+"""
+
+_PERMISSION_SCREEN = """\
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Model · Plan
+ ▝▝   ▝▝   ~/project
+
+
+❯ Call the AskUserQuestion tool right now with one question: 'Which database?' and two
+  options: Postgres and SQLite, each with a short description. After I answer, run the bash command: touch
+  /tmp/x/probe-file
+
+● Answered Claude's questions:
+  ⎿  · Which database should the report use? → Postgres
+
+● Creating probe file in /tmp/x
+  ⎿  $ touch /tmp/x/probe-file
+
+
+────────────────────────────────────────────────────────────
+ Bash command
+ Create probe file in /tmp/x
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch /tmp/x/probe-file
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to /tmp/x from this project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ tab to amend · esc to cancel
+"""
+
+
+class TestRuledPrompt:
+    """The prompt is the block under the last rule, not the user's own ❯ line."""
+
+    def test_question_keeps_every_option(self) -> None:
+        prompt = extract_interactive_content(_ASK_SCREEN)
+        assert prompt is not None
+        assert prompt.name == "AskUserQuestion"
+        lines = prompt.content.split("\n")
+        assert lines[0].strip() == "Ask · Database"
+        assert any("3. Type something else" in line for line in lines)
+        assert lines[-1].endswith("esc to cancel")
+
+    def test_permission_keeps_the_command_and_every_option(self) -> None:
+        prompt = extract_interactive_content(_PERMISSION_SCREEN)
+        assert prompt is not None
+        assert prompt.name == "PermissionPrompt"
+        assert prompt.content.startswith(" Bash command")
+        assert "touch /tmp/x/probe-file" in prompt.content
+        assert "4. No" in prompt.content
+        assert "Answered Claude's questions" not in prompt.content
+
+    def test_a_footer_scrolled_up_is_not_a_prompt(self) -> None:
+        screen = _ASK_SCREEN + "\n".join(f"output {n}" for n in range(8))
+        prompt = extract_interactive_content(screen)
+        assert prompt is None or prompt.name != "AskUserQuestion"

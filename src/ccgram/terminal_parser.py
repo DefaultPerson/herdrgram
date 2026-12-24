@@ -146,7 +146,7 @@ if UI_PATTERNS[-1].name != "SelectionUI":
 
 # ── Post-processing ──────────────────────────────────────────────────────
 
-_RE_LONG_DASH = re.compile(r"^─{5,}$")
+_RE_LONG_DASH = re.compile(r"^[─╌]{5,}$")
 
 # Minimum number of "─" characters to recognize a line as a separator
 _MIN_SEPARATOR_WIDTH = 20
@@ -212,6 +212,56 @@ def _try_extract(lines: list[str], pattern: UIPattern) -> InteractiveUIContent |
     display_start = _context_start(lines, top_idx, pattern.context_above)
     content = "\n".join(lines[display_start : bottom_idx + 1]).rstrip()
     return InteractiveUIContent(content=_shorten_separators(content), name=pattern.name)
+
+
+# ── Claude Code 2.1.3xx prompts ──────────────────────────────────────────
+
+# These end in one lowercase hint line ("tab to amend · esc to cancel") and
+# start under the last full-width rule. The patterns above miss that footer, and
+# the ❯ of the user's own prompt further up would pass for a selection cursor.
+_PROMPT_FOOTER_RE = re.compile(r"^\s*\S.* · esc to cancel\s*$")
+_PROMPT_NAMES = (
+    ("AskUserQuestion", re.compile(r"^\s*Ask · ")),
+    ("ExitPlanMode", re.compile(r"^\s*(?:Would you like to|Claude has written up)")),
+    ("PermissionPrompt", re.compile(r"^\s*Do you want to ")),
+)
+
+
+def _try_extract_ruled_prompt(lines: list[str]) -> InteractiveUIContent | None:
+    """The prompt between the last full-width rule and its footer."""
+    shown = [i for i, line in enumerate(lines) if line.strip()]
+    footer = next(
+        (
+            i
+            for i in reversed(shown[-_BOTTOM_UP_MAX_DEPTH:])
+            if _PROMPT_FOOTER_RE.match(lines[i])
+        ),
+        None,
+    )
+    if footer is None:
+        return None
+    rule = next(
+        (
+            i
+            for i in range(footer - 1, -1, -1)
+            if len(lines[i].strip()) >= _MIN_SEPARATOR_WIDTH
+            and not lines[i].strip().strip("─")
+        ),
+        None,
+    )
+    if rule is None:
+        return None
+    block = lines[rule + 1 : footer + 1]
+    name = next(
+        (
+            name
+            for name, title in _PROMPT_NAMES
+            if any(title.match(line) for line in block)
+        ),
+        "SelectionUI",
+    )
+    content = "\n".join(block).strip("\n").rstrip()
+    return InteractiveUIContent(content=_shorten_separators(content), name=name)
 
 
 # ── Bottom-up fallback ───────────────────────────────────────────────────
@@ -324,6 +374,8 @@ def extract_interactive_content(
         return None
 
     lines = pane_text if isinstance(pane_text, list) else pane_text.strip().split("\n")
+    if patterns is None and (prompt := _try_extract_ruled_prompt(lines)):
+        return prompt
     for pattern in patterns or UI_PATTERNS:
         result = _try_extract(lines, pattern)
         if result:
