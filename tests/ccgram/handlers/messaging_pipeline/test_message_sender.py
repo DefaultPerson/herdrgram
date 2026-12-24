@@ -1,5 +1,5 @@
 import asyncio
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from telegram import Message
 from telegram.error import BadRequest, RetryAfter, TelegramError
@@ -13,6 +13,7 @@ from ccgram.handlers.messaging_pipeline.message_sender import (
     _last_send_time,
     _send_with_fallback,
     edit_with_fallback,
+    probe_topic,
     rate_limit_send,
 )
 from ccgram.telegram_client import FakeTelegramClient
@@ -318,3 +319,39 @@ class TestFallbackNoSentinelLeak:
 
         fallback_kwargs = client.calls[1].kwargs
         assert "\x02" not in fallback_kwargs["text"]
+
+
+class TestProbeTopic:
+    """A private chat loses all its pins to the group probe, so it has its own."""
+
+    async def test_private_chat_never_touches_the_pins(self) -> None:
+        client = AsyncMock()
+        client.send_message.side_effect = BadRequest("Message is too long")
+
+        await probe_topic(client, 42, 100)
+
+        assert client.send_message.await_args.kwargs["message_thread_id"] == 100
+        client.unpin_all_forum_topic_messages.assert_not_called()
+
+    async def test_private_chat_reports_a_deleted_topic(self) -> None:
+        client = AsyncMock()
+        client.send_message.side_effect = BadRequest("Message thread not found")
+
+        with pytest.raises(BadRequest, match="thread not found"):
+            await probe_topic(client, 42, 100)
+
+    async def test_text_that_gets_through_is_removed(self) -> None:
+        client = AsyncMock()
+        client.send_message.return_value = MagicMock(message_id=7)
+
+        await probe_topic(client, 42, 100)
+
+        client.delete_message.assert_awaited_once_with(42, 7)
+
+    async def test_group_keeps_the_admin_probe(self) -> None:
+        client = AsyncMock()
+
+        await probe_topic(client, -42, 100)
+
+        client.unpin_all_forum_topic_messages.assert_awaited_once()
+        client.send_message.assert_not_called()

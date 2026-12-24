@@ -28,8 +28,8 @@ from ...window_state_ports import legacy_state
 from ...window_state_store import CCGRAM_CREATED_WINDOW_ORIGIN
 from ..callback_tokens import revoke_window_tokens
 from ..cleanup import clear_topic_state
-from ...telegram_rate_limiter import NO_RETRY_RATE_LIMIT_ARGS, retry_after_seconds
-from ..messaging_pipeline.message_sender import is_thread_gone
+from ...telegram_rate_limiter import retry_after_seconds
+from ..messaging_pipeline.message_sender import is_thread_gone, probe_topic
 from ..polling.polling_state import (
     lifecycle_strategy,
     terminal_poll_state,
@@ -280,7 +280,7 @@ async def prune_stale_state(live_windows: "list[TmuxWindow]") -> None:
 # handlers/status/topic_emoji.py.
 _probe_pin_disabled: set[str] = set()
 
-# unpin_all_forum_topic_messages is a chat-admin call: Telegram flood-limits it
+# In groups the probe is a chat-admin call (see probe_topic): Telegram limits it
 # per chat, and every bound topic lives in the same chat. Probing all of them
 # once per poll cycle spent that budget on liveness checks, so the ones that
 # lost the race got RetryAfter — and each retry inside AIORateLimiter pauses
@@ -418,11 +418,7 @@ async def probe_topic_existence(client: TelegramClient) -> None:
         probe_key = (user_id, chat_id, thread_id)
         _probe_last_ts[probe_key] = time.monotonic()
         try:
-            await client.unpin_all_forum_topic_messages(
-                chat_id=chat_id,
-                message_thread_id=thread_id,
-                rate_limit_args=NO_RETRY_RATE_LIMIT_ARGS,
-            )
+            await probe_topic(client, chat_id, thread_id)
             terminal_poll_state.reset_probe_failures(wid)
         except TelegramError as e:
             if isinstance(e, BadRequest) and (

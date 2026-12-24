@@ -529,7 +529,7 @@ class TestDeadWindowTopicDeleted:
                 new_callable=AsyncMock,
             ) as mock_clear,
         ):
-            mock_tr.resolve_chat_id.return_value = 42
+            mock_tr.resolve_chat_id.return_value = -42
             mock_tr.get_display_name.return_value = "test"
             mock_sm.get_window_state.return_value = MagicMock(cwd="/tmp")
 

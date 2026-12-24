@@ -26,6 +26,7 @@ from telegramify_markdown import utf16_len
 from ...config import config
 from ...entity_formatting import convert_to_entities
 from ...telegram_client import TelegramClient
+from ...telegram_rate_limiter import NO_RETRY_RATE_LIMIT_ARGS
 from ...telegram_sender import TELEGRAM_MAX_MESSAGE_LENGTH
 from ..reactions import (
     ALLOWED_REACTIONS,
@@ -70,6 +71,41 @@ def is_thread_gone(exc: TelegramError) -> bool:
         msg = exc.message.lower()
         return "thread not found" in msg or "topic_id_invalid" in msg
     return False
+
+
+# Over the 4096 limit, but short enough for the Bot API to look at the topic first.
+_UNDELIVERABLE_TEXT = "x" * 5000
+
+
+async def probe_topic(client: TelegramClient, chat_id: int, thread_id: int) -> None:
+    """Return if the topic exists, else raise what Telegram answered.
+
+    A group topic is probed by clearing its pins. In a private chat that call
+    clears the pins of the whole chat, the session board included, so there an
+    undeliverable text is sent instead: a missing topic is reported first, an
+    existing one gets as far as "message is too long".
+    """
+    if chat_id < 0:
+        await client.unpin_all_forum_topic_messages(
+            chat_id=chat_id,
+            message_thread_id=thread_id,
+            rate_limit_args=NO_RETRY_RATE_LIMIT_ARGS,
+        )
+        return
+    try:
+        message = await client.send_message(
+            chat_id,
+            _UNDELIVERABLE_TEXT,
+            message_thread_id=thread_id,
+            disable_notification=True,
+            rate_limit_args=NO_RETRY_RATE_LIMIT_ARGS,
+        )
+    except BadRequest as exc:
+        if "message is too long" not in exc.message.lower():
+            raise
+    else:
+        # Only if Telegram ever raises its limit.
+        await client.delete_message(chat_id, message.message_id)
 
 
 # Disable link previews in all messages to reduce visual noise

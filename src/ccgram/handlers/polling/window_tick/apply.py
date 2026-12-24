@@ -48,7 +48,11 @@ from ...messaging_pipeline.message_queue import (
     clear_tool_msg_ids_for_topic,
     enqueue_status_update,
 )
-from ...messaging_pipeline.message_sender import rate_limit_send_message, safe_send
+from ...messaging_pipeline.message_sender import (
+    probe_topic,
+    rate_limit_send_message,
+    safe_send,
+)
 from ...recovery.recovery_banner import RecoveryBanner, render_banner
 from ...status.topic_emoji import update_topic_emoji
 from ..polling_state import (
@@ -387,9 +391,7 @@ async def _handle_dead_window_notification(
     if sent is None:
         client = PTBTelegramClient(bot)
         try:
-            await client.unpin_all_forum_topic_messages(
-                chat_id=chat_id, message_thread_id=thread_id
-            )
+            await probe_topic(client, chat_id, thread_id)
         except BadRequest as probe_err:
             if (
                 "thread not found" in probe_err.message.lower()

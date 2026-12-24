@@ -280,7 +280,7 @@ class TestProbeTopicExistence:
             ),
         ):
             mock_router.iter_thread_bindings.return_value = [(1, 100, window_id)]
-            mock_router.resolve_chat_id.return_value = 42
+            mock_router.resolve_chat_id.return_value = -42
             mock_tmux.find_window_by_id = AsyncMock(
                 return_value=MagicMock(window_id=window_id)
             )
@@ -289,7 +289,7 @@ class TestProbeTopicExistence:
             await probe_topic_existence(bot)
 
         mock_router.unbind_thread.assert_called_once_with(
-            1, 100, chat_id=42, retirement_reason="remote_deleted"
+            1, 100, chat_id=-42, retirement_reason="remote_deleted"
         )
         if expect_kill:
             mock_tmux.kill_window.assert_called_once_with(window_id)
@@ -318,7 +318,7 @@ class TestProbeTopicExistence:
             patch.object(tl.config, "kill_on_topic_close", kill_on_topic_close),
         ):
             mock_router.iter_thread_bindings.return_value = [(1, 100, HERDR_TARGET)]
-            mock_router.resolve_chat_id.return_value = 42
+            mock_router.resolve_chat_id.return_value = -42
             mock_tmux.find_window_by_id = AsyncMock(
                 return_value=MagicMock(window_id=HERDR_TARGET)
             )
@@ -329,7 +329,7 @@ class TestProbeTopicExistence:
             await probe_topic_existence(bot)
 
         mock_router.unbind_thread.assert_called_once_with(
-            1, 100, chat_id=42, retirement_reason="remote_deleted"
+            1, 100, chat_id=-42, retirement_reason="remote_deleted"
         )
         if expect_kill:
             mock_tmux.kill_window.assert_called_once_with(HERDR_TARGET)
@@ -350,12 +350,12 @@ class TestProbeTopicExistence:
             patch.object(tl.time, "monotonic", return_value=100.0) as mock_time,
         ):
             mock_router.iter_thread_bindings.return_value = [(1, 100, "@0")]
-            mock_router.resolve_chat_id.return_value = 42
+            mock_router.resolve_chat_id.return_value = -42
             mock_strategy.should_skip_probe.return_value = False
 
             await probe_topic_existence(bot)
             bot.unpin_all_forum_topic_messages.assert_awaited_once_with(
-                chat_id=42,
+                chat_id=-42,
                 message_thread_id=100,
                 rate_limit_args=NO_RETRY_RATE_LIMIT_ARGS,
             )
@@ -368,7 +368,7 @@ class TestProbeTopicExistence:
 
             # Clearing Telegram's short delay does not spend another admin
             # request before the normal five-minute probe interval.
-            tl._probe_backoff_until[42] = 0.0
+            tl._probe_backoff_until[-42] = 0.0
             await probe_topic_existence(bot)
             bot.unpin_all_forum_topic_messages.assert_not_called()
 
@@ -384,8 +384,8 @@ class TestProbeTopicExistence:
             side_effect=[RetryAfter(3), None, None]
         )
         bindings = [
-            (1, 42, 100, "@0"),
-            (1, 43, 100, "@1"),
+            (1, -42, 100, "@0"),
+            (1, -43, 100, "@1"),
         ]
         with (
             patch.object(tl, "thread_router") as mock_router,
@@ -397,11 +397,11 @@ class TestProbeTopicExistence:
             assert bot.unpin_all_forum_topic_messages.call_count == 2
             assert (
                 bot.unpin_all_forum_topic_messages.call_args_list[0].kwargs["chat_id"]
-                == 42
+                == -42
             )
             assert (
                 bot.unpin_all_forum_topic_messages.call_args_list[1].kwargs["chat_id"]
-                == 43
+                == -43
             )
 
             bot.unpin_all_forum_topic_messages.reset_mock()
@@ -410,23 +410,23 @@ class TestProbeTopicExistence:
 
             # Thread IDs are chat-local. Clearing chat 42's short backoff still
             # preserves the normal probe interval for its failed topic.
-            tl._probe_backoff_until[42] = 0.0
+            tl._probe_backoff_until[-42] = 0.0
             await probe_topic_existence(bot)
             bot.unpin_all_forum_topic_messages.assert_not_called()
 
-            tl._probe_last_ts[(1, 43, 100)] = 200.0
+            tl._probe_last_ts[(1, -43, 100)] = 200.0
             mock_time.return_value = 100.0 + tl.PROBE_INTERVAL
             await probe_topic_existence(bot)
             bot.unpin_all_forum_topic_messages.assert_called_once()
-            assert bot.unpin_all_forum_topic_messages.call_args.kwargs["chat_id"] == 42
+            assert bot.unpin_all_forum_topic_messages.call_args.kwargs["chat_id"] == -42
 
     async def test_probe_budget_allows_only_one_topic_per_chat(self):
         bot = AsyncMock(spec=Bot)
         bot.unpin_all_forum_topic_messages = AsyncMock()
         bindings = [
-            (1, 42, 100, "@0"),
-            (1, 42, 101, "@1"),
-            (1, 43, 102, "@2"),
+            (1, -42, 100, "@0"),
+            (1, -42, 101, "@1"),
+            (1, -43, 102, "@2"),
         ]
         with patch(
             "ccgram.handlers.topics.topic_lifecycle.thread_router"
@@ -438,7 +438,7 @@ class TestProbeTopicExistence:
         assert {
             call.kwargs["chat_id"]
             for call in bot.unpin_all_forum_topic_messages.call_args_list
-        } == {42, 43}
+        } == {-42, -43}
 
     async def test_probes_run_shortly_after_boot(self):
         """time.monotonic() starts near zero: never-probed must still be due."""
@@ -454,7 +454,7 @@ class TestProbeTopicExistence:
             ),
         ):
             mock_router.iter_thread_bindings.return_value = [(1, 100, "@0")]
-            mock_router.resolve_chat_id.return_value = 42
+            mock_router.resolve_chat_id.return_value = -42
             await probe_topic_existence(bot)
 
         bot.unpin_all_forum_topic_messages.assert_called_once()
@@ -464,7 +464,7 @@ class TestProbeTopicExistence:
         bot = AsyncMock(spec=Bot)
         bot.unpin_all_forum_topic_messages = AsyncMock()
         topics = [
-            (1, 1000 + i, 100 + i, f"@{i}") for i in range(3 * PROBE_MAX_PER_CYCLE)
+            (1, -1000 - i, 100 + i, f"@{i}") for i in range(3 * PROBE_MAX_PER_CYCLE)
         ]
         with patch(
             "ccgram.handlers.topics.topic_lifecycle.thread_router"
@@ -499,7 +499,7 @@ class TestProbeTopicExistence:
                     *[(1, 200 + i, wid) for i, wid in enumerate(blocked)],
                     (1, 300, "@live"),
                 ]
-                mock_router.resolve_chat_id.return_value = 42
+                mock_router.resolve_chat_id.return_value = -42
                 await probe_topic_existence(bot)
         finally:
             tl._probe_pin_disabled.difference_update(blocked)
@@ -537,7 +537,7 @@ class TestProbeTopicExistence:
                 patch.object(tl, "lifecycle_strategy") as mock_strategy,
             ):
                 mock_router.iter_thread_bindings.return_value = [(1, 100, wid)]
-                mock_router.resolve_chat_id.return_value = 42
+                mock_router.resolve_chat_id.return_value = -42
                 mock_strategy.should_skip_probe.return_value = False
 
                 await probe_topic_existence(bot)
