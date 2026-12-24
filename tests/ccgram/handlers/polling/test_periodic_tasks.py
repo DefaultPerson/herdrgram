@@ -9,6 +9,7 @@ import pytest
 from ccgram.handlers.polling.periodic_tasks import (
     TOPIC_CHECK_INTERVAL,
     run_lifecycle_tasks,
+    run_outage_tasks,
     run_periodic_tasks,
 )
 from ccgram.multiplexer.base import WindowRef
@@ -125,3 +126,22 @@ class TestRunLifecycleTasks:
             await run_lifecycle_tasks(client, windows)
 
         tasks.announcements.assert_awaited_once_with(client, windows)
+
+
+async def test_outage_is_logged_once_and_shown_only_when_it_lasts() -> None:
+    client = MagicMock()
+    with (
+        patch(_MODULE + "note_outage", new_callable=AsyncMock) as note,
+        patch(_MODULE + "logger") as log,
+    ):
+        for now in (100.0, 101.0, 131.0):
+            with _tasks(now):
+                await run_outage_tasks(client)
+        note.assert_awaited_once_with(client, 31.0)
+        log.warning.assert_called_once()
+
+        for now in (140.0, 141.0):
+            with _tasks(now):
+                await run_periodic_tasks(client, [], {"topic_check": 0, "live_view": 0})
+        log.info.assert_called_once()
+        assert log.info.call_args.args[1] == 40.0

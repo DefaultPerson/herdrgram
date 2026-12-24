@@ -51,6 +51,7 @@ from .split_command import split_command
 from .sync_command import sync_command
 from .text.text_handler import text_handler
 from .topics import new_command
+from .topics.session_board import board_command, drop_pin_notice
 from .topics.topic_lifecycle import topic_closed_handler, topic_edited_handler
 from .upgrade import upgrade_command
 from .voice import handle_voice_message
@@ -127,6 +128,7 @@ def register_all(
         CommandSpec("history", history_command),
         CommandSpec("commands", commands_command),
         CommandSpec("sessions", sessions_command),
+        CommandSpec("board", board_command),
         CommandSpec("resume", resume_command),
         CommandSpec("unbind", unbind_command),
         CommandSpec("close", close_command),
@@ -175,6 +177,11 @@ def register_all(
         )
     )
     application.add_handler(
+        MessageHandler(
+            filters.StatusUpdate.PINNED_MESSAGE & group_filter, drop_pin_notice
+        )
+    )
+    application.add_handler(
         MessageHandler(filters.COMMAND & group_filter, forward_command_handler)
     )
     application.add_handler(
@@ -210,6 +217,7 @@ COMMAND_NAMES: tuple[str, ...] = (
     "history",
     "commands",
     "sessions",
+    "board",
     "resume",
     "unbind",
     "close",

@@ -339,7 +339,7 @@ class Config:
     def _init_topic_on_demand(self) -> None:
         """Whether a discovered session gets a topic or an offer of one.
 
-        All three default to the upstream behaviour: every eligible window
+        All of it defaults to the upstream behaviour: every eligible window
         discovered without a binding is adopted immediately, and a herdr record
         is eligible whether or not herdr has named its agent session yet.
         """
@@ -350,6 +350,13 @@ class Config:
         self.topic_on_demand: bool = os.getenv(
             "CCGRAM_TOPIC_ON_DEMAND", ""
         ).lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        # CCGRAM_SESSION_BOARD=true keeps one pinned message in General listing
+        # every running session, with a button that jumps to or opens its topic.
+        self.session_board: bool = os.getenv("CCGRAM_SESSION_BOARD", "").lower() in (
             "1",
             "true",
             "yes",

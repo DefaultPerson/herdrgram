@@ -164,6 +164,10 @@ class TelegramClient(Protocol):
         **kwargs: Any,
     ) -> bool: ...
 
+    async def pin_chat_message(
+        self, chat_id: int | str, message_id: int, **kwargs: Any
+    ) -> bool: ...
+
     async def unpin_all_forum_topic_messages(
         self,
         chat_id: int | str,
@@ -336,6 +340,13 @@ class PTBTelegramClient:
     ) -> bool:
         return await self._bot.delete_forum_topic(
             chat_id=chat_id, message_thread_id=message_thread_id, **kwargs
+        )
+
+    async def pin_chat_message(
+        self, chat_id: int | str, message_id: int, **kwargs: Any
+    ) -> bool:
+        return await self._bot.pin_chat_message(
+            chat_id=chat_id, message_id=message_id, **kwargs
         )
 
     async def unpin_all_forum_topic_messages(
@@ -586,6 +597,14 @@ class FakeTelegramClient:
             {"chat_id": chat_id, "message_thread_id": message_thread_id, **kwargs},
         )
 
+    async def pin_chat_message(
+        self, chat_id: int | str, message_id: int, **kwargs: Any
+    ) -> bool:
+        return self._record(
+            "pin_chat_message",
+            {"chat_id": chat_id, "message_id": message_id, **kwargs},
+        )
+
     async def unpin_all_forum_topic_messages(
         self, chat_id: int | str, message_thread_id: int, **kwargs: Any
     ) -> bool:
@@ -632,6 +651,7 @@ _DEFAULT_RETURNS: dict[str, Any] = {
     "edit_forum_topic": True,
     "close_forum_topic": True,
     "delete_forum_topic": True,
+    "pin_chat_message": True,
     "unpin_all_forum_topic_messages": True,
     # No icons unless a test seeds them, so the icon picker degrades to colour.
     "get_forum_topic_icon_stickers": (),

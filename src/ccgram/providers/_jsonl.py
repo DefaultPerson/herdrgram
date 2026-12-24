@@ -270,6 +270,13 @@ class JsonlProvider:
     ) -> bool:
         return False
 
+    def session_title(
+        self,
+        session_id: str,  # noqa: ARG002 — protocol signature
+        transcript_path: str,  # noqa: ARG002
+    ) -> str:
+        return ""
+
     async def scrape_current_mode(
         self,
         window_id: str,  # noqa: ARG002 — protocol signature

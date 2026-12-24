@@ -18,6 +18,7 @@ from ...session import session_manager
 from ...telegram_client import TelegramClient
 from ...utils import log_throttle_sweep
 from ..live.live_view import tick_live_views
+from ..topics.session_board import note_outage, refresh_boards
 from ..topics.topic_announce import reconcile_announcements
 from ..topics.topic_lifecycle import (
     check_autoclose_timers,
@@ -34,6 +35,10 @@ logger = structlog.get_logger()
 # ── Timing constants ──────────────────────────────────────────────────────
 
 TOPIC_CHECK_INTERVAL = 60.0  # seconds
+# A shorter silence is a missed answer, not an outage.
+OUTAGE_NOTICE_SECONDS = 30.0
+# When the multiplexer stopped answering, None while it does.
+_down_since: float | None = None
 
 
 # ── Orchestration ──────────────────────────────────────────────────────────
@@ -51,6 +56,7 @@ async def run_periodic_tasks(
     (Codex, on its first prompt) would otherwise read as a dead window for the
     cycle until the session monitor migrates the binding.
     """
+    _end_outage()
     session_manager.reconcile_window_aliases(all_windows)
     now = time.monotonic()
 
@@ -77,3 +83,24 @@ async def run_lifecycle_tasks(
     await check_autoclose_timers(client)
     await check_unbound_window_ttl(all_windows)
     await reconcile_announcements(client, all_windows)
+    await refresh_boards(client, all_windows)
+
+
+async def run_outage_tasks(client: TelegramClient) -> None:
+    """Handle a poll the multiplexer did not answer, instead of the tasks above."""
+    global _down_since
+    if _down_since is None:
+        _down_since = time.monotonic()
+        logger.warning("Window listing unavailable; status polling paused")
+    seconds = time.monotonic() - _down_since
+    if seconds >= OUTAGE_NOTICE_SECONDS:
+        await note_outage(client, seconds)
+
+
+def _end_outage() -> None:
+    global _down_since
+    if _down_since is not None:
+        logger.info(
+            "Window listing is back after %.0fs", time.monotonic() - _down_since
+        )
+        _down_since = None

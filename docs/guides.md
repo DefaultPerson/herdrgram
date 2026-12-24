@@ -243,6 +243,7 @@ All settings accept both CLI flags and environment variables. CLI flags take pre
 | `CCGRAM_TOPIC_NAME_DECORATIONS`                      | `true`                         | Set `false` for plain topic names: no status emoji, no RC/YOLO badge, no rename on a state change    |
 | `CCGRAM_TOPIC_RANDOM_ICON`                           | `true`                         | Every topic CCGram creates gets a random forum icon and colour; `false` turns it off                 |
 | `CCGRAM_TOPIC_ON_DEMAND`                             | `false`                        | Set `true` to offer a topic in General for each new session instead of creating one outright        |
+| `CCGRAM_SESSION_BOARD`                               | `false`                        | Set `true` to keep a pinned list of every running session in General (`/board` posts it again)       |
 | `CCGRAM_TOPIC_BACKFILL_MESSAGES`                     | `0`                            | Messages replayed into any newly bound topic; `0` (upstream) replays none                            |
 | `CCGRAM_HERDR_REQUIRE_NATIVE_SESSION`                | `false`                        | Set `true` to wait for herdr to name an agent's session before adopting or offering it               |
 | `CCGRAM_HERDR_NATIVE_STATUS_AUTHORITY`               | `false`                        | Set `true` to let a backend's native agent status outrank terminal scraping when resolving status    |
@@ -313,6 +314,32 @@ Set `CCGRAM_TOPIC_ON_DEMAND=true` and discovery posts one message to the chat's 
 **🙈 Hide** deletes the offer and remembers the window, which is never offered again. The session is still there: `/sessions` lists it and the `/new` window picker binds it, so hiding costs you nothing but the prompt.
 
 An offer is posted once per window and survives a restart, so a bot that comes back up does not re-ask. If the session dies before anyone answers, the offer becomes `⛔ Session ended: <name>` and is forgotten.
+
+## Session Board
+
+Set `CCGRAM_SESSION_BOARD=true` and General carries one pinned message listing every running agent session, ten per page:
+
+```text
+15 sessions · 1 needs you · 4 working · 2 finished
+
+> web/api needs you 3 minutes ago
+> store/support finished 20 minutes ago
+
+[• All] [Active] [Finished] [Idle]
+[✋ web/api · claude · Fix the login redirect]
+[⏳🧵 store/admin · codex · Label the trades]
+[1/2 ↻] [›]
+```
+
+The text says what changed: sessions waiting for you, then the latest finished ones, up to five. A button carries the rest: state, `space/tab`, agent and the title the agent gave the session (Claude, Codex, Antigravity). Its color is the state too: red needs you, blue is working, green has finished. The second row filters by state.
+
+A button with 🧵 already has a topic and is a link to it. Any other opens a topic for that session, exactly like **🧵 Open topic**, and never a second one.
+
+If herdr stops answering for 30 seconds, the board says since when, and recovers by itself.
+
+The board updates itself: at most every 15 seconds for a status change, at once when a topic opens or closes. A new session posts it again at the bottom of General, no more than once a minute.
+
+Deleting it is harmless. In Telegram Desktop the deletion reaches the bot and the board comes back within about a minute. Telegram for Android deletes a bot's message only on your side and tells the bot nothing, so there it returns with the next new session, or right away with `/board`.
 
 ## Catching Up a New Topic
 

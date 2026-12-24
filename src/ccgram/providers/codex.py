@@ -870,6 +870,19 @@ class CodexProvider(JsonlProvider):
             cwd=cwd,
         )
 
+    def session_title(self, session_id: str, transcript_path: str) -> str:
+        """The thread name from Codex's own session index."""
+        _ = transcript_path
+        title = ""
+        try:
+            with open(Path.home() / ".codex" / "session_index.jsonl") as index:
+                for line in index:
+                    if session_id in line:
+                        title = str(json.loads(line).get("thread_name") or title)
+        except OSError, ValueError, AttributeError:
+            pass
+        return title
+
     def has_output_since(self, transcript_path: str, offset: int) -> bool:
         # Lazy: codex_status pulls transcript parsers; defer until polling tick
         from ccgram.providers.codex_status import has_codex_assistant_output_since

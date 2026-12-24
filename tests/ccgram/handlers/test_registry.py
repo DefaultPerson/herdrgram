@@ -61,9 +61,10 @@ def test_register_all_registers_all_handler_kinds():
     assert by_kind.get(CommandHandler) == len(COMMAND_NAMES)
     assert by_kind.get(CallbackQueryHandler) == 1
     assert by_kind.get(InlineQueryHandler) == 1
-    # 9 MessageHandlers: command trace, FORUM_TOPIC_CLOSED, FORUM_TOPIC_EDITED,
-    # COMMAND fallback, TEXT, PHOTO, Document.ALL, VOICE, catch-all unsupported.
-    assert by_kind.get(MessageHandler) == 9
+    # 10 MessageHandlers: command trace, FORUM_TOPIC_CLOSED, FORUM_TOPIC_EDITED,
+    # PINNED_MESSAGE, COMMAND fallback, TEXT, PHOTO, Document.ALL, VOICE,
+    # catch-all unsupported.
+    assert by_kind.get(MessageHandler) == 10
 
 
 async def test_command_trace_logs_general_topic_without_arguments():

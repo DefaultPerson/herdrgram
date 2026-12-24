@@ -331,6 +331,13 @@ class AgentProvider(Protocol):
         """
         ...
 
+    def session_title(self, session_id: str, transcript_path: str) -> str:
+        """Return the title the CLI gave this session, or an empty string.
+
+        Reads files, so callers on the event loop use a thread.
+        """
+        ...
+
     async def scrape_current_mode(self, window_id: str) -> str | None:  # noqa: ARG002
         """Scrape the agent CLI's mode-line from the terminal and return a short label.
 

@@ -7,6 +7,8 @@ that translates between the provider protocol and existing module APIs.
 
 from __future__ import annotations
 
+import json
+import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
@@ -93,6 +95,20 @@ def _claude_projects_path() -> Path:
     from ccgram.config import config
 
     return config.claude_projects_path
+
+
+_TITLE_TAIL_BYTES = 256 * 1024
+
+
+def _read_tail_lines(path: str) -> list[str]:
+    """Return the complete lines at the end of a transcript."""
+    try:
+        with open(path, "rb") as transcript:
+            size = transcript.seek(0, os.SEEK_END)
+            transcript.seek(max(0, size - _TITLE_TAIL_BYTES))
+            return transcript.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
 
 
 class ClaudeProvider:
@@ -303,6 +319,26 @@ class ClaudeProvider:
     def has_output_since(self, transcript_path: str, offset: int) -> bool:
         _ = transcript_path, offset
         return False
+
+    def session_title(self, session_id: str, transcript_path: str) -> str:
+        """The name given with ``/rename``, else the one Claude generated.
+
+        Both are written to the transcript over and over, so its tail has them.
+        """
+        _ = session_id
+        titles: dict[str, str] = {}
+        for line in _read_tail_lines(transcript_path):
+            if '-title"' not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if entry.get("type") == "custom-title":
+                titles["custom"] = str(entry.get("customTitle") or "")
+            elif entry.get("type") == "ai-title":
+                titles["ai"] = str(entry.get("aiTitle") or "")
+        return titles.get("custom") or titles.get("ai", "")
 
     async def scrape_current_mode(
         self,

@@ -131,6 +131,9 @@ _SINGLETON_ALLOWLIST = frozenset(
         # offer was just bound to, so the backfill lands in the new topic —
         # the same routing pattern as topic_orchestration, which owns the bind.
         "topics/topic_announce.py",
+        # session_board reads bindings to turn a session with a topic into a
+        # link — read-only routing, the same pattern as sessions_dashboard.
+        "topics/session_board.py",
         "topics/topic_lifecycle.py",
         "topics/topic_orchestration.py",
         "topics/window_callbacks.py",

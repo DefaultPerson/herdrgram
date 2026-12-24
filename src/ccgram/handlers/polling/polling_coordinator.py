@@ -82,7 +82,7 @@ async def status_poll_loop(bot: "Bot") -> None:
     # polling/__init__.py whenever a module reaches polling_state
     # before polling_coordinator finishes loading.
     # Lazy: periodic_tasks ↔ coordinator cycle
-    from .periodic_tasks import run_lifecycle_tasks, run_periodic_tasks
+    from . import periodic_tasks
 
     poll_interval = _cfg.status_poll_interval
     client = PTBTelegramClient(bot)
@@ -93,15 +93,15 @@ async def status_poll_loop(bot: "Bot") -> None:
         try:
             all_windows = await list_windows_for_reconciliation(tmux_manager)
             if all_windows is None:
-                logger.warning("Status poll skipped: window listing unavailable")
+                await periodic_tasks.run_outage_tasks(client)
                 await asyncio.sleep(poll_interval)
                 continue
             note_live_windows(all_windows, thread_router.all_bound_window_ids())
             window_lookup = {canonical_window_id(w.window_id): w for w in all_windows}
 
-            await run_periodic_tasks(client, all_windows, timers)
+            await periodic_tasks.run_periodic_tasks(client, all_windows, timers)
             await _tick_bound_windows(bot, window_lookup)
-            await run_lifecycle_tasks(client, all_windows)
+            await periodic_tasks.run_lifecycle_tasks(client, all_windows)
 
         except _LoopError:
             logger.exception("Status poll loop error")

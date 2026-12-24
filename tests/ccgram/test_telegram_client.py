@@ -40,6 +40,7 @@ def fake_bot() -> MagicMock:
         "edit_forum_topic",
         "close_forum_topic",
         "delete_forum_topic",
+        "pin_chat_message",
         "unpin_all_forum_topic_messages",
         "delete_my_commands",
         "set_my_commands",

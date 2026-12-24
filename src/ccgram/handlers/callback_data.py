@@ -155,5 +155,10 @@ CB_ANNOUNCE_HIDE = "an:hide:"  # an:hide:<token> — dismiss, never offer again
 # topics.topic_reopen, for the same 64-byte reason.
 CB_REOPEN = "ko:open:"  # ko:open:<token> — resume the session, open a topic
 
+# Pinned session board (CCGRAM_SESSION_BOARD). A window is named by a digest of
+# its id, for the same 64-byte reason, and found again in the live listing.
+CB_BOARD_OPEN = "bd:open:"  # bd:open:<digest> — open the session's topic
+CB_BOARD_PAGE = "bd:pg:"  # bd:pg:<view>:<page> — show this page, refreshed
+
 # Idle status sentinel (shared between status_polling and message_queue)
 IDLE_STATUS_TEXT = "\u2713 Ready"

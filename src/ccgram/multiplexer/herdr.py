@@ -250,6 +250,7 @@ class HerdrLiveRecord:
     tab_id: str
     workspace_id: str
     cwd: str = ""
+    agent_state: str = ""
 
 
 def _session_field(value: object) -> str | None:
@@ -377,6 +378,7 @@ def _parse_live_record(record: Mapping[str, object]) -> HerdrLiveRecord | None:
         tab_id=locators["tab_id"] or "",
         workspace_id=locators["workspace_id"] or "",
         cwd=cwd,
+        agent_state=_session_field(record.get("agent_status")) or "",
     )
 
 
@@ -491,6 +493,9 @@ class HerdrManager:
         # Stand-in targets this adapter handed to topic creation, by mint time.
         # See ``_superseded_target_ids`` for why only these are ever published.
         self._provisional_targets: dict[str, float] = {}
+        # Why the latest JSON call failed, and whether that broke the listing.
+        self._last_failure = ""
+        self._listing_failed = False
 
     def _default_stream(
         self, subscriptions: Sequence[Mapping[str, object]]
@@ -538,6 +543,7 @@ class HerdrManager:
         """
         rc, out, err = await self._run(args)
         if rc != 0:
+            self._last_failure = f"{' '.join(args[:2])}: {err.strip() or f'exit {rc}'}"
             logger.debug("herdr call failed", args=list(args), rc=rc, err=err.strip())
             return None
         try:
@@ -752,7 +758,12 @@ class HerdrManager:
         return matches[0]
 
     def _live_ref(
-        self, record: HerdrLiveRecord, label: str, *, adoptable: bool = True
+        self,
+        record: HerdrLiveRecord,
+        label: str,
+        *,
+        adoptable: bool = True,
+        location: str = "",
     ) -> WindowRef:
         """Project a live record without exposing reusable locator aliases.
 
@@ -800,6 +811,8 @@ class HerdrManager:
             ),
             native_session_id=native_session_id,
             native_agent=native_agent,
+            agent_state=record.agent_state,
+            location=location,
             alias_window_ids=self._superseded_target_ids(record),
         )
 
@@ -942,9 +955,10 @@ class HerdrManager:
             if internal and not include_internal:
                 continue
             pane = record.pane_id.rsplit(":", 1)[-1]
+            shared = agents_per_tab[(record.workspace_id, record.tab_id)] > 1
+            in_tab = format_tab_topic_label(tab_label, pane if shared else "")
             if config.herdr_topic_label == TOPIC_LABEL_TAB:
-                shared = agents_per_tab[(record.workspace_id, record.tab_id)] > 1
-                label_text = format_tab_topic_label(tab_label, pane if shared else "")
+                label_text = in_tab
             else:
                 label_text = format_agent_topic_prefix(
                     workspace_label,
@@ -957,6 +971,7 @@ class HerdrManager:
                     record,
                     label_text,
                     adoptable=not internal,
+                    location=f"{workspace_label.strip()}/{in_tab}",
                 )
             )
         return refs
@@ -1009,8 +1024,13 @@ class HerdrManager:
                     shared, include_internal=True, include_unlabeled=True
                 )
             ]
+            self._listing_failed = False
             return refs
-        except HerdrError:
+        except HerdrError as exc:
+            # Once per outage: this runs every second or two.
+            if not self._listing_failed:
+                logger.warning("%s (%s)", exc, self._last_failure or "no detail")
+            self._listing_failed = True
             return None
 
     async def find_window_by_id(self, window_id: str) -> WindowRef | None:

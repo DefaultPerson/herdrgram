@@ -931,6 +931,15 @@ class AntigravityProvider(JsonlProvider):
             window_key=window_key,
         )
 
+    def session_title(self, session_id: str, transcript_path: str) -> str:
+        """The conversation title, or its first prompt before it has one."""
+        del transcript_path
+        for brain_dir in get_antigravity_brain_dirs():
+            record = _read_conversation_metadata(brain_dir).get(session_id)
+            if record is not None:
+                return record[0]
+        return ""
+
     def has_output_since(self, transcript_path: str, offset: int) -> bool:
         """Check if any transcript output appeared after *offset*."""
         try:

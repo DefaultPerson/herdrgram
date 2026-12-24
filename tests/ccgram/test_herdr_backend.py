@@ -1664,6 +1664,11 @@ async def test_reconciliation_keeps_internal_records_but_marks_them_unadoptable(
         (_target("workspace-internal"), "Claude ▸ __main__ ▸ tab ▸ p2"),
         (_target("tab-internal"), "Claude ▸ workspace ▸ __worker__ ▸ p3"),
     ]
+    assert [w.location for w in windows] == [
+        "workspace/tab",
+        "__main__/tab",
+        "workspace/__worker__",
+    ]
 
     # The UI listing still hides ccgram's own panes.
     assert [(w.window_id, w.window_name) for w in await manager.list_windows()] == [

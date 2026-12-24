@@ -94,6 +94,19 @@ class WindowRef:
     right transcript layout without a per-backend conditional.
     """
 
+    agent_state: str = ""
+    """The agent's run state at the moment of the listing, when it carries one.
+
+    The values of ``AgentStatus.state``. Herdr reports it on every record, so an
+    overview of all sessions costs no call per session; empty elsewhere.
+    """
+
+    location: str = ""
+    """Where the user finds this window in the multiplexer, as ``space/tab``.
+
+    For display only. Empty on backends without such a hierarchy.
+    """
+
     def matches(self, window_id: str) -> bool:
         """Whether *window_id* names this window, under any identity it has had.
 
