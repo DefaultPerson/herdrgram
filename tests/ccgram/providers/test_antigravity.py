@@ -558,6 +558,40 @@ class TestAntigravityToolCallParsing:
         assert matching_entry.tool_name == "run_command"
 
 
+class TestAntigravityEntryRendering:
+    @staticmethod
+    def _parse(content: str, args: dict[str, object]) -> list[tuple[str, str]]:
+        entry = {
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "content": content,
+            "tool_calls": [{"name": "run_command", "args": args}],
+        }
+        messages, _ = AntigravityProvider().parse_transcript_entries([entry], {})
+        return [(m.content_type, m.text) for m in messages]
+
+    def test_text_precedes_the_tools_it_announces(self):
+        parsed = self._parse("Running the tests", {"CommandLine": "make test"})
+        assert parsed == [
+            ("text", "Running the tests"),
+            ("tool_use", "💻 **bash**: `make test`"),
+        ]
+
+    @pytest.mark.parametrize(
+        ("raw", "shown"),
+        [
+            ('"echo \\"hi\\""', 'echo "hi"'),
+            ('"first\\nsecond <truncated', "first second <truncated"),
+            ("[ -f x ] && ls", "[ -f x ] && ls"),
+        ],
+    )
+    def test_json_encoded_arguments_are_decoded(self, raw: str, shown: str):
+        assert self._parse("", {"CommandLine": raw}) == [
+            ("tool_use", f"💻 **bash**: `{shown}`")
+        ]
+
+
 class TestAntigravityDetectionAndYolo:
     def test_process_detection(self):
         assert detect_provider_from_command("agy") == "antigravity"

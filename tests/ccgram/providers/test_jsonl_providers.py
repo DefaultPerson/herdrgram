@@ -198,6 +198,92 @@ class TestCodexTranscriptParsing:
         assert [message.text for message in messages] == ["working", "working and done"]
         assert [message.is_complete for message in messages] == [False, True]
 
+    def test_task_complete_does_not_repeat_the_final_answer(self) -> None:
+        codex = CodexProvider()
+        answer = "Done."
+        citation = "\n\n<oai-mem-citation>\nMEMORY.md:1-2\n</oai-mem-citation>"
+        message = {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "phase": "final_answer",
+                "content": [{"type": "output_text", "text": answer + citation}],
+            },
+        }
+        complete = {
+            "type": "event_msg",
+            "payload": {"type": "task_complete", "last_agent_message": answer},
+        }
+
+        # Same poll, and the copy arriving in a later one.
+        together, _ = codex.parse_transcript_entries([message, complete], {})
+        later, pending = codex.parse_transcript_entries([complete], {})
+
+        assert [m.text for m in together] == [answer]
+        assert later == []
+        # ``pending`` holds back the delivery watermark, so it must stay empty.
+        assert pending == {}
+        history = codex.parse_history_entry(message)
+        assert history is not None
+        assert history.text == answer
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nsecret</INSTRUCTIONS>",
+            "<environment_context>\n  <cwd>/x</cwd>",
+            "<turn_aborted>\nThe user interrupted",
+        ],
+    )
+    def test_injected_context_is_not_a_user_message(self, text: str) -> None:
+        codex = CodexProvider()
+        entry = {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": text}],
+            },
+        }
+        assert codex.parse_transcript_entries([entry], {})[0] == []
+        assert codex.parse_history_entry(entry) is None
+        assert codex.is_user_transcript_entry(entry) is False
+
+    @pytest.mark.parametrize(
+        ("script", "line"),
+        [
+            (
+                "text((await tools.exec_command({cmd:`rg -n 'a' x | head`})).output)",
+                "💻 **bash**: `rg -n 'a' x | head`",
+            ),
+            (
+                'text(await tools.exec_command({cmd:"echo \\"hi\\"",yield:1}))',
+                '💻 **bash**: `echo "hi"`',
+            ),
+            (
+                "await eval(load('run'))('git status --short')",
+                "💻 **bash**: `git status --short`",
+            ),
+            (
+                "text(await tools.write_stdin({}))",
+                "🔧 **exec**: `text(await tools.write_stdin({}))`",
+            ),
+        ],
+    )
+    def test_exec_shows_the_command_it_runs(self, script: str, line: str) -> None:
+        entry = {
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call",
+                "name": "exec",
+                "call_id": "c1",
+                "input": script,
+            },
+        }
+        messages, _ = CodexProvider().parse_transcript_entries([entry], {})
+        assert [m.text for m in messages] == [line]
+
     def test_dedupes_identical_event_and_response_messages(self) -> None:
         codex = CodexProvider()
         entries = [
@@ -251,16 +337,20 @@ class TestCodexTranscriptParsing:
         entries = [
             {
                 "type": "event_msg",
+                "payload": {"type": "agent_message", "message": "finis"},
+            },
+            {
+                "type": "event_msg",
                 "payload": {
                     "type": "task_complete",
                     "last_agent_message": "finished",
                 },
-            }
+            },
         ]
         messages, _ = codex.parse_transcript_entries(entries, {})
-        assert len(messages) == 1
-        assert messages[0].text == "finished"
-        assert messages[0].phase == "final_answer"
+        assert len(messages) == 2
+        assert messages[1].text == "finished"
+        assert messages[1].phase == "final_answer"
 
     def test_tracks_function_call_pending(self) -> None:
         codex = CodexProvider()

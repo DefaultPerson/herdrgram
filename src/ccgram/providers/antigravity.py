@@ -628,10 +628,22 @@ def _first_str_arg(args: dict[str, Any], *keys: str) -> str:
     return ""
 
 
+def _decode_arg(value: Any) -> Any:
+    """Undo the JSON encoding agy applies to each argument in its full log."""
+    if not isinstance(value, str) or not value.startswith(('"', "[", "{")):
+        return value
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError:
+        # Long arguments are cut off mid-string, closing quote included.
+        return value.lstrip('"').replace("\\n", "\n").replace('\\"', '"')
+
+
 def _format_antigravity_tool_summary(tool_name: str, args: Any, cwd: str | None) -> str:
     """Build a compact argument summary for an Antigravity CLI tool call."""
     if not isinstance(args, dict) or not args:
         return ""
+    args = {key: _decode_arg(value) for key, value in args.items()}
     lower = tool_name.lower()
     if lower in {"read_file", "edit_file", "write_file"}:
         return _format_file_tool_summary(lower, args, cwd)
@@ -1014,9 +1026,6 @@ class AntigravityProvider(JsonlProvider):
                             timestamp=timestamp or None,
                         )
                     )
-                messages.extend(
-                    _parse_antigravity_tool_calls(entry, pending, cwd, timestamp)
-                )
 
             text = extract_antigravity_text(entry)
             if text:
@@ -1027,6 +1036,11 @@ class AntigravityProvider(JsonlProvider):
                         content_type="text",
                         timestamp=timestamp or None,
                     )
+                )
+            if role == "assistant":
+                # After the text: that is the order the agent produced them in.
+                messages.extend(
+                    _parse_antigravity_tool_calls(entry, pending, cwd, timestamp)
                 )
 
         return messages, pending

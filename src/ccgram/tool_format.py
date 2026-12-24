@@ -26,6 +26,7 @@ TOOL_EMOJI: dict[str, str] = {
     "Glob": "\U0001f4c2",
     "LS": "\U0001f4c2",
     "Task": "\U0001f916",
+    "Agent": "\U0001f916",
     "TaskCreate": "\U0001f4cb",
     "TaskUpdate": "\U0001f4cb",
     "TaskList": "\U0001f4cb",
@@ -78,6 +79,24 @@ TOOL_EMOJI: dict[str, str] = {
 }
 
 _FALLBACK_EMOJI = "\U0001f527"
+
+# One word per action whatever the agent calls its tool, so topics of different
+# agents read the same. Names missing here are shown as they are.
+_DISPLAY_NAMES: dict[str, str] = {
+    "exec_command": "bash",
+    "shell": "bash",
+    "terminal": "bash",
+    "run_command": "bash",
+    "apply_patch": "edit",
+    "edit_file": "edit",
+    "write_file": "write",
+    "read_file": "read",
+    "view": "read",
+    "search_web": "websearch",
+    "web_search": "websearch",
+    "web_fetch": "webfetch",
+    "invoke_subagent": "agent",
+}
 
 _MCP_PREFIX_RE = re.compile(r"^mcp__[^_]+__(.+)$")
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -137,10 +156,11 @@ def format_tool_line(name: str, summary: str) -> str:
     Returns ``{emoji} **{name}**: `{summary}` `` when *summary* is non-empty
     after applying ``compact_arg``, otherwise ``{emoji} **{name}**``.
     The action word is bold (`**read**`), the argument is inline monospace
-    (`` `src/foo.py` ``).  Names are lowercased for visual quietness.
+    (`` `src/foo.py` ``).  Names are lowercased for visual quietness and
+    unified across agents (``run_command`` and ``exec_command`` are ``bash``).
     """
     emoji = tool_emoji(name)
-    display_name = name.lower()
+    display_name = _DISPLAY_NAMES.get(name.lower(), name.lower())
     trimmed = compact_arg(summary)
     if trimmed:
         return f"{emoji} **{display_name}**: `{trimmed}`"

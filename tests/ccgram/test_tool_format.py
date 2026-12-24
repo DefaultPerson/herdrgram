@@ -174,10 +174,9 @@ class TestFormatToolLine:
         result = format_tool_line("Bash", "x" * 90)
         assert result == f"{BASH} **bash**: `{'x' * 50}…`"
 
-    def test_preserves_real_tool_name_lowercased(self) -> None:
-        assert (
-            format_tool_line("exec_command", "ls") == f"{BASH} **exec_command**: `ls`"
-        )
+    @pytest.mark.parametrize("name", ["Bash", "exec_command", "run_command", "shell"])
+    def test_same_action_reads_the_same_for_every_agent(self, name: str) -> None:
+        assert format_tool_line(name, "ls") == f"{BASH} **bash**: `ls`"
 
     def test_mcp_name_kept_intact_with_fallback_emoji(self) -> None:
         result = format_tool_line(

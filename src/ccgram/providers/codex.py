@@ -14,6 +14,7 @@ Modern Codex ``response_item`` payloads use typed shapes:
 """
 
 import json
+import re
 from pathlib import Path
 from typing import Any, cast
 
@@ -62,6 +63,44 @@ _TOOL_NAME_ALIASES: dict[str, str] = {
 
 # Minimum line count to trigger stats + expandable quote for tool results.
 _TOOL_RESULT_QUOTE_THRESHOLD = 3
+
+
+# Context Codex puts into the conversation under the user's role. None of it was
+# typed by anyone, and AGENTS.md alone is thousands of characters long.
+_INJECTED_USER_PREFIXES = (
+    "# AGENTS.md instructions",
+    "<INSTRUCTIONS>",
+    "<environment_context>",
+    "<permissions",
+    "<skills_instructions>",
+    "<turn_aborted>",
+    "<user_instructions>",
+)
+
+# Codex's ``exec`` tool takes a JavaScript snippet; the command is the string
+# given to ``exec_command`` or to a helper the agent stored earlier.
+_JS_STRING = r"""(?P<quote>[`"'])(?P<body>(?:\\.|(?!(?P=quote)).)*)(?P=quote)"""
+_EXEC_COMMAND_RE = re.compile(r"\bcmd\s*:\s*" + _JS_STRING, re.DOTALL)
+_EXEC_HELPER_RE = re.compile(
+    r"eval\(\s*load\([^)]*\)\s*\)\s*\(\s*" + _JS_STRING, re.DOTALL
+)
+
+# Bookkeeping Codex appends to an answer that used its memory files.
+_MEMORY_CITATION_RE = re.compile(
+    r"\s*<oai-mem-citation>.*?(?:</oai-mem-citation>|\Z)", re.DOTALL
+)
+
+
+def _is_injected_user_text(text: str) -> bool:
+    return text.lstrip().startswith(_INJECTED_USER_PREFIXES)
+
+
+def _unwrap_exec_script(script: str) -> tuple[str, str] | None:
+    """Return ``(tool, command)`` for an ``exec`` snippet that runs a command."""
+    match = _EXEC_COMMAND_RE.search(script) or _EXEC_HELPER_RE.search(script)
+    if match is None or not match["body"].strip():
+        return None
+    return "Bash", re.sub(r"\\([`\"'\\$])", r"\1", match["body"])
 
 
 def _format_codex_tool_result(raw_tool_name: str, output_text: str) -> str:
@@ -264,7 +303,11 @@ def _parse_custom_tool_call(
         # regex never scans tens of KB — the final cap is 80 chars anyway.
         summary = input_text[:512]
 
-    text = format_tool_line(tool_name, summary)
+    display_name = tool_name
+    if raw_name == "exec" and isinstance(input_text, str):
+        display_name, summary = _unwrap_exec_script(input_text) or (tool_name, summary)
+
+    text = format_tool_line(display_name, summary)
     return (
         [
             AgentMessage(
@@ -427,7 +470,9 @@ def _parse_response_message(
     if role not in ("user", "assistant"):
         return [], pending
     text = _extract_text_blocks(payload.get("content", ""))
-    if not text:
+    if role == "assistant":
+        text = _MEMORY_CITATION_RE.sub("", text)
+    if not text or (role == "user" and _is_injected_user_text(text)):
         return [], pending
     phase = payload.get("phase")
     return (
@@ -666,6 +711,13 @@ class CodexProvider(JsonlProvider):
                 continue
 
             if entry_type == "event_msg":
+                # ``task_complete`` repeats the final answer. The rollout has
+                # already stored it as a message, often in an earlier poll, so
+                # the copy only serves to complete a text that was streaming.
+                if payload.get("type") == "task_complete" and not (
+                    messages and not messages[-1].is_complete
+                ):
+                    continue
                 parsed, pending = _parse_event_message(payload, pending)
                 last_signature = _append_unique_messages(
                     messages, parsed, last_signature
@@ -693,7 +745,7 @@ class CodexProvider(JsonlProvider):
                 for block in content:
                     if isinstance(block, dict) and block.get("type") == "input_text":
                         text = block.get("text", "")
-                        if text.startswith(("<permissions", "<environment_context")):
+                        if _is_injected_user_text(text):
                             return False
             return True
         return entry_type == "input_item" and payload.get("role") == "user"
@@ -711,7 +763,9 @@ class CodexProvider(JsonlProvider):
                 return None
             content = payload.get("content", "")
             text = _extract_text_blocks(content)
-            if not text:
+            if role == "assistant":
+                text = _MEMORY_CITATION_RE.sub("", text)
+            if not text or (role == "user" and _is_injected_user_text(text)):
                 return None
             return AgentMessage(
                 text=text,
