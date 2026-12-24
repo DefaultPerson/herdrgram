@@ -17,10 +17,16 @@ from telegramify_markdown import utf16_len as _utf16_len
 from telegramify_markdown.entity import MessageEntity as _LibEntity
 
 from .expandable_quote import EXPANDABLE_QUOTE_END, EXPANDABLE_QUOTE_START
+from .markdown_tables import flatten_wide_tables
 
 # Disable auto-promotion of long blockquotes to expandable blockquotes —
 # ccgram manages expandable quotes exclusively through sentinel tokens.
 _tm_config.get_runtime_config().cite_expandable = False
+# Headings are bold already; the library's 📌 ✏ 📚 🔖 in front of them are noise.
+for _level in range(1, 5):
+    setattr(
+        _tm_config.get_runtime_config().markdown_symbol, f"heading_level_{_level}", ""
+    )
 
 _EXPQUOTE_RE = re.compile(
     re.escape(EXPANDABLE_QUOTE_START) + r"([\s\S]*?)" + re.escape(EXPANDABLE_QUOTE_END)
@@ -110,7 +116,7 @@ def _lib_entity_to_telegram(ent: _LibEntity, offset_shift: int = 0) -> TelegramE
 
 def _convert_segment(text: str) -> tuple[str, list[TelegramEntity]]:
     """Convert a markdown segment (no expandable quote sentinels) to entities."""
-    preprocessed = _strip_indented_code_blocks(text)
+    preprocessed = flatten_wide_tables(_strip_indented_code_blocks(text))
     plain, lib_entities = _tm_convert(preprocessed)
     tg_entities = [_lib_entity_to_telegram(e) for e in lib_entities]
     return plain, tg_entities

@@ -391,6 +391,8 @@ While an agent works, its topic carries one live card, the same for every provid
 💻 bash: `make test`
 ```
 
+Telegram has no tables, so a markdown table wider than a phone screen is sent as a list with one entry per row.
+
 `CCGRAM_QUICK_REPLIES` puts your most frequent messages under `✓ Ready` as buttons:
 
 ```ini

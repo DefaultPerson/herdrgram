@@ -72,3 +72,18 @@ class TestBuildResponseParts:
         assert len(parts) == 1
         assert EXP_START in parts[0]
         assert EXP_END in parts[0]
+
+    def test_a_long_prompt_is_folded_and_a_short_one_is_not(self):
+        folded = build_response_parts("a" * 501, is_complete=True, role="user")
+        assert folded == [f"\U0001f464 {EXP_START}{'a' * 501}{EXP_END}"]
+        assert build_response_parts("a" * 500, True, role="user") == [
+            f"\U0001f464 {'a' * 500}"
+        ]
+
+    def test_a_long_table_keeps_its_column_names_in_every_part(self):
+        row = f"| name | {'why ' * 20}| {'how ' * 20}|\n"
+        parts = build_response_parts(
+            "| Name | Why | How |\n|---|---|---|\n" + row * 40, is_complete=True
+        )
+        assert len(parts) > 1
+        assert all("|" not in part and "Why: why" in part for part in parts)

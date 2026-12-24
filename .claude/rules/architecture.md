@@ -97,6 +97,7 @@ Backend-neutral terminal-multiplexer seam (mirrors the `providers/` seam). Calle
 - `window_state_ports/` — feature-port package (`pane_state`, `identity_state`, `worktree_state`, `tool_state`, `lifecycle_state`). Thin adapters over `WindowStateStore` exposing frozen projection dataclasses and cohesive feature writes (pane upsert/remove/lifecycle, worktree metadata, batch mode, tool-call visibility, origin, provider-manual-override). Provider changes still route through `SessionManager.set_window_provider`. Sole approved raw `WindowState`-field access site outside `window_state_store.py`, `session.py`, and `window_query.py`; enforced by `tests/ccgram/test_window_state_access_audit.py`.
 - `window_view.py` — read-only `WindowView` projection (frozen snapshot).
 - `expandable_quote.py` — sentinel constants + `format_expandable_quote()` (markup contract between parsers and presentation).
+- `markdown_tables.py` — `flatten_wide_tables`: a markdown table wider than a phone screen becomes a list, one entry or block per row. Called by `response_builder` before splitting (the second half of a split table has no header) and by `entity_formatting` for every other path.
 
 ### `hooks/`
 

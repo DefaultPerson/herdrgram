@@ -10,11 +10,18 @@ Key function:
   - build_response_parts: Build paginated response messages
 """
 
-from ..expandable_quote import EXPANDABLE_QUOTE_END, EXPANDABLE_QUOTE_START
+from ..expandable_quote import (
+    EXPANDABLE_QUOTE_END,
+    EXPANDABLE_QUOTE_START,
+    format_expandable_quote,
+)
+from ..markdown_tables import flatten_wide_tables
 from ..telegram_sender import split_message
 
 # Max length for user messages before truncation
 _MAX_USER_MSG_LENGTH = 3000
+# A longer prompt is folded: its author knows it, and it hides the answer.
+_MAX_OPEN_USER_MSG_LENGTH = 500
 
 
 def build_response_parts(
@@ -36,6 +43,8 @@ def build_response_parts(
         prefix = "\U0001f464 "
         if len(text) > _MAX_USER_MSG_LENGTH:
             text = text[:_MAX_USER_MSG_LENGTH] + "\u2026"
+        if len(text) > _MAX_OPEN_USER_MSG_LENGTH:
+            text = format_expandable_quote(text)
         return [f"{prefix}{text}"]
 
     # Truncate thinking content to keep it compact
@@ -68,6 +77,9 @@ def build_response_parts(
             return [f"{prefix}{separator}{text}"]
         else:
             return [text]
+
+    # Before splitting: the second half of a split table has no header row.
+    text = flatten_wide_tables(text)
 
     # Split raw markdown text, then each chunk is sent individually.
     # Entity conversion happens at send time.
