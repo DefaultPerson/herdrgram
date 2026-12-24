@@ -10,8 +10,9 @@ import asyncio
 import contextlib
 import random
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import BytesIO
+from itertools import islice
 from typing import assert_never
 
 import structlog
@@ -63,7 +64,9 @@ from .message_task import (
     thread_key,
 )
 from .tool_batch import (
+    BATCH_MAX_ENTRIES,
     clear_all_batches,
+    coalesce_tool_batch_edits,
     flush_batch,
     flush_if_active,
     has_active_batch,
@@ -529,6 +532,84 @@ async def _coalesce_status_updates(
     return selected, dropped
 
 
+def _pending_tool_edits(
+    queue: asyncio.Queue[MessageTask], first: ContentTask
+) -> list[ContentTask]:
+    edits: list[ContentTask] = []
+    for task in islice(getattr(queue, "_queue", ()), 2 * BATCH_MAX_ENTRIES):
+        if not isinstance(task, ContentTask) or (
+            task.window_id != first.window_id
+            or task.thread_id != first.thread_id
+            or task.chat_id != first.chat_id
+            or task.source_session_id != first.source_session_id
+            or task.role != first.role
+            or task.is_backlog_notice
+            or task.content_type not in ("tool_use", "tool_result")
+        ):
+            break
+        edits.append(task)
+    return edits
+
+
+async def _try_coalesced_tool_edit(
+    client: TelegramClient,
+    user_id: int,
+    task: ContentTask,
+    queue: asyncio.Queue[MessageTask],
+    dispatch_state: DispatchState,
+) -> DispatchResult | None:
+    pending = _pending_tool_edits(queue, task)
+    included = await coalesce_tool_batch_edits(client, user_id, task, pending)
+    if included is None:
+        return None
+    if included == 0:
+        return DispatchResult(0, DeliveryOutcome.FAILED)
+
+    # There is one worker per queue. Keep queued tasks available across I/O
+    # and settle their receipts only after Telegram accepts the shared edit.
+    # A backlog skip can remove tasks during I/O, so consume by identity.
+    items = getattr(queue, "_queue", ())
+    receipts: list[DeliveryReceipt] = []
+    for candidate in pending[:included]:
+        if not items or items[0] is not candidate:
+            break
+        queue.get_nowait()
+        dispatch_state.extra_task_done += 1
+        receipts.extend(candidate.delivery_receipts)
+    dispatch_state.merged_receipts = tuple(receipts)
+    return DispatchResult(dispatch_state.extra_task_done, DeliveryOutcome.DELIVERED)
+
+
+async def _handle_tool_task(
+    client: TelegramClient,
+    user_id: int,
+    task: ContentTask,
+    queue: asyncio.Queue[MessageTask],
+    dispatch_state: DispatchState,
+) -> DispatchResult:
+    collapsed = await _try_coalesced_tool_edit(
+        client, user_id, task, queue, dispatch_state
+    )
+    if collapsed is not None:
+        return collapsed
+    batch_result = await process_tool_event(client, user_id, task)
+    if isinstance(batch_result, ToolEventResult):
+        if batch_result.followup is not None:
+            outcome = await _process_content_task(
+                client, user_id, batch_result.followup
+            )
+            return DispatchResult(0, outcome)
+        outcome = DeliveryOutcome(batch_result.outcome.value)
+        return DispatchResult(0, outcome)
+
+    # Compatibility for callers that still return the former followup-only
+    # contract. Production batching always returns ToolEventResult above.
+    if batch_result is not None:
+        outcome = await _process_content_task(client, user_id, batch_result)
+        return DispatchResult(0, outcome)
+    return DispatchResult(0, DeliveryOutcome.DELIVERED)
+
+
 async def _handle_content_task(
     client: TelegramClient,
     user_id: int,
@@ -553,22 +634,7 @@ async def _handle_content_task(
         return DispatchResult(0, DeliveryOutcome.INTENTIONALLY_DROPPED)
 
     if is_batch_eligible(task):
-        batch_result = await process_tool_event(client, user_id, task)
-        if isinstance(batch_result, ToolEventResult):
-            if batch_result.followup is not None:
-                outcome = await _process_content_task(
-                    client, user_id, batch_result.followup
-                )
-                return DispatchResult(0, outcome)
-            outcome = DeliveryOutcome(batch_result.outcome.value)
-            return DispatchResult(0, outcome)
-
-        # Compatibility for callers that still return the former followup-only
-        # contract. Production batching always returns ToolEventResult above.
-        if batch_result is not None:
-            outcome = await _process_content_task(client, user_id, batch_result)
-            return DispatchResult(0, outcome)
-        return DispatchResult(0, DeliveryOutcome.DELIVERED)
+        return await _handle_tool_task(client, user_id, task, queue, dispatch_state)
 
     await flush_if_active(client, user_id, task)
 
@@ -1119,9 +1185,11 @@ async def enqueue_status_update(
     clear_key = (user_id, window_id, thread_key(thread_id))
     status_key = (*clear_key, transient)
     if status_text is not None:
-        if status_key in _pending_status_updates or (
-            transient and clear_key in _pending_status_clears
-        ):
+        if transient and clear_key in _pending_status_clears:
+            return
+        if status_key in _pending_status_updates:
+            if transient:
+                _replace_pending_poll(queue, window_id, thread_id, status_text)
             return
         _pending_status_updates.add(status_key)
     elif clear_key in _pending_status_clears:
@@ -1143,6 +1211,26 @@ async def enqueue_status_update(
         )
 
     queue.put_nowait(task)
+
+
+def _replace_pending_poll(
+    queue: asyncio.Queue[MessageTask],
+    window_id: str,
+    thread_id: int | None,
+    text: str,
+) -> None:
+    """Replace a queued polling snapshot in place without adding work."""
+    items = getattr(queue, "_queue")
+    for index, task in enumerate(items):
+        if not isinstance(task, (StatusClearTask, StatusUpdateTask)) or (
+            task.window_id != window_id or task.thread_id != thread_id
+        ):
+            continue
+        if isinstance(task, StatusClearTask):
+            break
+        if task.transient:
+            items[index] = replace(task, text=text)
+            break
 
 
 @topic_state.register("topic")

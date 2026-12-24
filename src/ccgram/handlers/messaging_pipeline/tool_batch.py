@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import re
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 import structlog
@@ -436,16 +437,22 @@ async def _handle_tool_result(
     """
     if not task.tool_use_id or not batch:
         return None, task
-    for entry in batch.entries:
-        if entry.tool_use_id == task.tool_use_id:
-            text = "\n".join(task.parts) if task.parts else ""
-            first_line = text.split("\n", 1)[0][:72]
-            entry.tool_result_text = first_line
-            return batch, None
+    if _set_tool_result(batch, task):
+        return batch, None
     if is_ephemeral_tools(batch.window_id):
         return None, None
     await flush_batch(client, user_id, thread_id_or_0)
     return None, task
+
+
+def _set_tool_result(batch: ToolBatch, task: ContentTask) -> bool:
+    if not task.tool_use_id:
+        return False
+    for entry in batch.entries:
+        if entry.tool_use_id == task.tool_use_id:
+            entry.tool_result_text = "\n".join(task.parts).split("\n", 1)[0][:72]
+            return True
+    return False
 
 
 def _add_tool_use_entry(
@@ -489,6 +496,59 @@ def _add_tool_use_entry(
     batch.entries.append(entry)
     batch.total_length += len(entry_text)
     return False
+
+
+def _apply_batch_edit(batch: ToolBatch, task: ContentTask) -> bool:
+    """Apply only edits that keep the same Telegram message."""
+    if task.content_type == "tool_result":
+        return _set_tool_result(batch, task)
+    if task.content_type == "tool_use":
+        return not _add_tool_use_entry(task, batch)
+    return False
+
+
+async def coalesce_tool_batch_edits(
+    client: TelegramClient,
+    user_id: int,
+    first: ContentTask,
+    pending: Sequence[ContentTask],
+) -> int | None:
+    """Edit an already visible batch once with its queued changes.
+
+    Returns the number of additional tasks included after Telegram accepts the
+    edit, zero on failure, and None when the ordinary single-task path applies.
+    Keep the original batch intact on failed writes so the queue can retry.
+    """
+    thread = thread_key(first.thread_id)
+    key = (user_id, thread)
+    original = _active_batches.get(key)
+    if (
+        not pending
+        or original is None
+        or original.window_id != first.window_id
+        or original.telegram_msg_id is None
+    ):
+        return None
+    batch = replace(original, entries=[replace(entry) for entry in original.entries])
+    if not _apply_batch_edit(batch, first):
+        return None
+
+    included = 0
+    for task in pending:
+        if not _apply_batch_edit(batch, task):
+            break
+        included += 1
+    if not included:
+        return None
+
+    chat_id = thread_router.resolve_chat_id(user_id, first.thread_id)
+    if not await _send_or_edit_batch(
+        client, user_id, batch, chat_id, first.thread_id, thread
+    ):
+        return 0
+    if _active_batches.get(key) is original:
+        _active_batches[key] = batch
+    return included
 
 
 async def process_tool_event(
