@@ -18,6 +18,7 @@ import re
 from pathlib import Path
 from typing import Any, cast
 
+from ccgram.background_work import BackgroundChange
 from ccgram.expandable_quote import format_expandable_quote
 from ccgram.providers.codex_format import format_codex_interactive_prompt
 from ccgram.providers._jsonl import JsonlProvider
@@ -89,6 +90,36 @@ _EXEC_HELPER_RE = re.compile(
 _MEMORY_CITATION_RE = re.compile(
     r"\s*<oai-mem-citation>.*?(?:</oai-mem-citation>|\Z)", re.DOTALL
 )
+
+
+def _read_background_changes(entries: list[dict[str, Any]]) -> list[BackgroundChange]:
+    """Subagents by their activity items. None of them outlives the turn."""
+    changes: list[BackgroundChange] = []
+    for entry in entries:
+        payload = entry.get("payload")
+        if entry.get("type") != "event_msg" or not isinstance(payload, dict):
+            continue
+        if payload.get("type") in ("task_complete", "turn_aborted"):
+            changes.append(BackgroundChange("clear"))
+            continue
+        item = payload.get("item")
+        if not isinstance(item, dict) or item.get("type") != "SubAgentActivity":
+            continue
+        path = str(item.get("agent_path", ""))
+        if item.get("kind") not in ("started", "interacted"):
+            changes.append(BackgroundChange("stop", path))
+            continue
+        started = item.get("started_at_ms") or payload.get("started_at_ms") or 0
+        changes.append(
+            BackgroundChange(
+                "start",
+                path,
+                tool="Agent",
+                label=path.rsplit("/", 1)[-1].replace("_", " "),
+                at=started / 1000,
+            )
+        )
+    return changes
 
 
 def _is_injected_user_text(text: str) -> bool:
@@ -666,6 +697,9 @@ class CodexProvider(JsonlProvider):
 
     _BUILTINS = _CODEX_BUILTINS
 
+    # Lines that can start or end a subagent.
+    background_markers = (b"SubAgentActivity", b'"task_complete"', b'"turn_aborted"')
+
     def make_launch_args(
         self,
         resume_id: str | None = None,
@@ -888,3 +922,6 @@ class CodexProvider(JsonlProvider):
         from ccgram.providers.codex_status import has_codex_assistant_output_since
 
         return has_codex_assistant_output_since(transcript_path, offset)
+
+    def background_changes(self, entries: list[dict]) -> list[BackgroundChange]:
+        return _read_background_changes(entries)

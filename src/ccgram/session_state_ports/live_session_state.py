@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from ..background_work import BackgroundTask
     from ..claude_task_state import ClaudeTaskSnapshot
 
 
@@ -82,6 +83,17 @@ def get_wait_header(window_id: str) -> str | None:
     from ..claude_task_state import get_claude_wait_header  # Lazy:
 
     return get_claude_wait_header(window_id)
+
+
+def get_background_work(window_id: str) -> "list[BackgroundTask] | None":
+    """Return what the window's agent left running, oldest first.
+
+    None when it is not known: nobody follows the window, or not yet.
+    """
+    # Lazy: background_work imports topic_state_registry; defer load.
+    from ..background_work import background_work  # Lazy:
+
+    return background_work.running(window_id)
 
 
 def get_session_id(window_id: str) -> str | None:

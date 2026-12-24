@@ -9,7 +9,7 @@ from ccgram.handlers.messaging_pipeline.turn_text import (
     conversation,
     live_turn,
 )
-from ccgram.providers.base import PHASE_COMMENTARY, PHASE_QUEUED
+from ccgram.providers.base import PHASE_COMMENTARY, PHASE_NOTICE, PHASE_QUEUED
 
 
 def _read(turn: TurnText, kind: str, text: str = "x", **kwargs) -> bool:
@@ -89,3 +89,28 @@ def test_conversation_keeps_prompts_and_answers() -> None:
         entry("assistant", "text", "fixed"),
     ]
     assert [m["text"] for m in conversation(messages)] == ["fix it", "fixed"]
+
+
+def test_a_short_reply_to_a_background_task_is_a_report() -> None:
+    turn = TurnText()
+    assert _read(turn, "text", role="user", phase=PHASE_NOTICE) is True
+    _read(turn, "text", "Let me look.", phase=PHASE_COMMENTARY)
+    _read(turn, "tool_use")
+    _read(turn, "tool_result")
+    assert turn.report is False
+    assert _read(turn, "text", "Still waiting.") is False
+    assert turn.report is True
+    _read(turn, "text", "Something else.")
+    assert turn.report is False
+
+
+def test_a_long_reply_or_a_reply_to_a_person_is_no_report() -> None:
+    turn = TurnText()
+    _read(turn, "text", role="user", phase=PHASE_NOTICE)
+    _read(turn, "text", "a" * (MAX_COMMENT + 1))
+    assert turn.report is False
+
+    _read(turn, "text", role="user", phase=PHASE_NOTICE)
+    _read(turn, "text", "how is it going?", role="user")
+    _read(turn, "text", "Still waiting.")
+    assert turn.report is False

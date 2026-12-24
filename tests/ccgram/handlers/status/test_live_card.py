@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from ccgram.background_work import BackgroundTask
 from ccgram.expandable_quote import format_expandable_quote
 from ccgram.handlers.messaging_pipeline import message_queue
 from ccgram.handlers.messaging_pipeline.message_task import (
@@ -284,6 +285,185 @@ def test_header_names_the_state(clock, status: str, header: str) -> None:
     assert live_card.render_live(KEY, WINDOW, status) == header
 
 
-def test_subagents_are_named(clock, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(live_card, "get_subagent_names", lambda _wid: ["write-tests"])
-    assert "🤖 write-tests" in live_card.render_live(KEY, WINDOW, "working")
+# ── Background work ────────────────────────────────────────────────────────
+
+START = 1200
+
+
+@pytest.fixture
+def background(clock, monkeypatch: pytest.MonkeyPatch) -> list[BackgroundTask]:
+    monkeypatch.setattr(live_card.time, "time", lambda: clock.value)
+    clock.value = START
+    tasks: list[BackgroundTask] = []
+    monkeypatch.setattr(live_card, "get_background_work", lambda _wid: tasks)
+    return tasks
+
+
+def _block(text: str) -> list[str]:
+    return text.partition("\n\n⏳ ")[2].splitlines()
+
+
+async def test_background_work_is_listed_under_the_step(client, background) -> None:
+    background += [
+        BackgroundTask("Agent", "Fix the\ntemplates", START - 12 * 60),
+        BackgroundTask("Bash", "Build", START - 10),
+    ]
+    await _deliver(client, _content("tool_use", "tool"))
+    await _poll(client)
+    assert _shown() == (
+        "⚙️ Working · 1 step\ntool\n\n"
+        "⏳ In background: 2\n🤖 Fix the templates · 10m\n💻 Build · <1m"
+    )
+
+
+async def test_a_finished_card_waits_for_background_work(
+    client, clock, background
+) -> None:
+    background.append(BackgroundTask("Bash", "Build", START))
+    await _deliver(client, _content("tool_use", "tool"))
+    await _poll(client)
+    clock.value += 65
+    await _poll(client, "✓ Ready")
+    ready = "✓ Ready · 1m 05s · 1 step"
+    assert _shown().startswith(ready)
+    assert _block(_shown()) == ["In background: 1", "💻 Build · 1m"]
+
+    # The agent counts as working all the while, and the card stays finished.
+    clock.value += 60
+    assert status_bubble.awaits_background(USER, THREAD, "⚙️ working")
+    assert not status_bubble.awaits_background(USER, THREAD, "waiting for input")
+    before = len(client.calls)
+    for _ in range(5):
+        await _poll(client)
+    assert _shown().startswith(ready)
+    assert _block(_shown())[1:] == ["💻 Build · 2m"]
+    assert _methods(client)[before:] == ["edit_message_text"]
+    assert client.calls[-1].kwargs["reply_markup"] is not None
+
+    # An idle report must not reset the numbers either.
+    await _poll(client, "✓ Ready")
+    assert _shown().startswith(ready)
+
+
+async def test_the_list_goes_when_the_last_task_ends(client, clock, background) -> None:
+    background.append(BackgroundTask("Bash", "Build", START))
+    await _poll(client)
+    await _poll(client, "✓ Ready")
+    assert status_bubble.settle_idle_card(USER, THREAD) is False
+    background.clear()
+    clock.value += 10
+    assert status_bubble.settle_idle_card(USER, THREAD) is True
+    await _poll(client, "✓ Ready")
+    assert _shown() == "✓ Ready"
+    assert status_bubble.settle_idle_card(USER, THREAD) is False
+
+
+async def test_the_agent_going_on_reopens_the_card(client, clock, background) -> None:
+    background.append(BackgroundTask("Bash", "Build", START))
+    await _poll(client)
+    await _poll(client, "✓ Ready")
+    clock.value += 10
+    live_card.begin(KEY, WINDOW)
+    assert not status_bubble.awaits_background(USER, THREAD, "⚙️ working")
+    await _poll(client)
+    assert _shown().startswith("⚙️ Working")
+
+
+async def _stop(client: FakeTelegramClient, text: str = "✓ Ready") -> None:
+    await status_bubble.process_status_update(
+        client, USER, StatusUpdateTask(window_id=WINDOW, text=text, thread_id=THREAD)
+    )
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["new", "edited"])
+async def test_a_stop_that_outruns_the_transcript_leaves_no_open_turn(
+    client, clock, background, edited: bool
+) -> None:
+    background += [BackgroundTask("Bash", n, START) for n in ("Build", "CI")]
+    await _deliver(client, _content("tool_use", "tool"))
+    await _stop(client)
+    await _deliver(client, replace(_content("text", "Waiting."), is_report=True))
+    clock.value += 60
+
+    # The next short turn: its stop comes first, then the transcript.
+    await _stop(client)
+    live_card.begin(KEY, WINDOW)
+    background.pop(0)
+    task = replace(_content("text", "Still waiting."), is_report=edited)
+    await _deliver(client, task)
+    clock.value += 10
+    await _poll(client)
+    assert _shown().startswith("✓ Ready · 1 step\n")
+    assert _block(_shown())[0] == "In background: 1"
+
+
+async def test_a_stop_with_a_summary_is_always_shown(client, clock) -> None:
+    await _stop(client)
+    await _stop(client, "✓ Done — fixed it")
+    assert _shown() == "✓ Done — fixed it"
+
+
+async def test_a_waiting_card_survives_a_restart(
+    client, clock, background, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = tmp_path / "status_messages.json"
+    status_bubble.load_status_messages(store)
+    background.append(BackgroundTask("Bash", "Build", START))
+    await _poll(client)
+    await _poll(client, "✓ Ready")
+    shown = _shown()
+
+    status_bubble._status_msg_info.clear()
+    live_card.reset_for_testing()
+    status_bubble.load_status_messages(store)
+    before = len(client.calls)
+    # The transcript is not read yet, so nobody knows what is running.
+    with monkeypatch.context() as unread:
+        unread.setattr(live_card, "get_background_work", lambda _wid: None)
+        await _poll(client)
+        assert status_bubble.settle_idle_card(USER, THREAD) is False
+    await _poll(client)
+    assert _shown() == shown
+    assert len(client.calls) == before
+
+
+async def test_ages_change_together_and_are_not_written_to_disk(
+    client, clock, background, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    status_bubble.load_status_messages(tmp_path / "status_messages.json")
+    background += [
+        BackgroundTask("Bash", str(n), START - 61 - n * 13) for n in range(5)
+    ]
+    await _poll(client)
+    await _poll(client, "✓ Ready")
+    saved = MagicMock()
+    monkeypatch.setattr(status_bubble, "_save_status_messages", saved)
+    before = len(client.calls)
+    for _ in range(120):
+        clock.value += 1
+        await _poll(client)
+    assert _methods(client)[before:] == ["edit_message_text"] * 2
+    saved.assert_not_called()
+    background.clear()
+    clock.value += 10
+    await _poll(client, "✓ Ready")
+    saved.assert_called_once()
+
+
+def test_a_long_list_is_cut_and_the_newest_stay(background) -> None:
+    background += [BackgroundTask("Agent", f"task {n}", START) for n in range(7)]
+    lines = _block(live_card.with_background("card", WINDOW))
+    assert lines[0] == "In background: 7"
+    assert [line.split(" · ")[0] for line in lines[1:-1]] == [
+        f"🤖 task {n}" for n in range(2, 7)
+    ]
+    assert lines[-1] == "+2 more"
+
+
+@pytest.mark.parametrize(
+    ("minutes", "age"),
+    [(0, "<1m"), (9, "9m"), (14, "10m"), (59, "55m"), (69, "1h 00m"), (135, "2h 10m")],
+)
+def test_ages_change_less_often_with_time(background, minutes: int, age: str) -> None:
+    background.append(BackgroundTask("Monitor", "CI", START - minutes * 60))
+    assert _block(live_card.with_background("", WINDOW))[1] == f"👁 CI · {age}"

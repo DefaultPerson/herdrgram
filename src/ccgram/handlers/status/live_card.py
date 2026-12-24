@@ -9,9 +9,16 @@ all of them::
     💬 The parser is fixed, running the tests now.
     💻 Run the parser tests
 
+    ⏳ In background: 2
+    🤖 Write the parser tests · 12m
+    💻 Build the images · 4m
+
 The middle line is the last thing the agent said or thought, the bottom one
 what it is doing about it. Nothing older is kept: the card answers "what is it
 doing now", and the answer itself comes as a message.
+
+The last block lists what runs beside the turn, and it outlives the turn: a
+finished card keeps it, and its buttons, until the agent goes on by itself.
 
 This module owns what the card says and how often it may change; sending,
 editing and deleting the message stay in ``status_bubble``.
@@ -33,8 +40,9 @@ import re
 import time
 from dataclasses import dataclass
 
-from ...claude_task_state import build_subagent_label, get_subagent_names
 from ...expandable_quote import EXPANDABLE_QUOTE_END, EXPANDABLE_QUOTE_START
+from ...session_state_ports.live_session_state import get_background_work
+from ...tool_format import compact_arg, tool_emoji
 from ...topic_state_registry import topic_state
 from ..callback_data import IDLE_STATUS_TEXT
 
@@ -48,6 +56,9 @@ _COMMENT_PREFIX = "💬 "
 _THOUGHT_PREFIX = "💭 "
 _MAX_THOUGHT = 160
 _WHITESPACE_RE = re.compile(r"\s+")
+_BACKGROUND_MARK = "\n\n⏳ In background: "
+_MAX_BACKGROUND_LINES = 5
+_MAX_BACKGROUND_LABEL = 60
 # The task list under the card already shows these calls' effect.
 _TASK_TOOLS = frozenset({"TaskCreate", "TaskUpdate", "TaskList"})
 
@@ -112,6 +123,17 @@ def _turn(key: CardKey, window_id: str) -> Turn:
     return turn
 
 
+def has_turn(key: CardKey) -> bool:
+    """Whether something has happened since the last turn ended."""
+    return key in _turns
+
+
+def begin(key: CardKey, window_id: str) -> None:
+    """Open a turn: a prompt or a background task has set the agent to work."""
+    _held_until.pop(key, None)
+    _turn(key, window_id)
+
+
 def record_step(
     key: CardKey, window_id: str, text: str, tool_name: str | None = None
 ) -> None:
@@ -143,6 +165,11 @@ def record_thought(key: CardKey, window_id: str, text: str) -> None:
     if len(plain) > _MAX_THOUGHT:
         plain = plain[:_MAX_THOUGHT].rstrip() + "…"
     _turn(key, window_id).say(f"{_THOUGHT_PREFIX}{plain}")
+
+
+def close(key: CardKey) -> None:
+    """End the turn without a report of its own."""
+    _turns.pop(key, None)
 
 
 def forget(key: CardKey) -> None:
@@ -221,11 +248,8 @@ def _header(raw_status: str) -> str:
 def render_live(key: CardKey, window_id: str, raw_status: str) -> str:
     """Render the card of a working agent, opening its turn if needed."""
     turn = _turn(key, window_id)
-    parts = [_header(raw_status), *_stats(turn, live=True)]
-    subagents = build_subagent_label(get_subagent_names(window_id))
-    if subagents:
-        parts.append(subagents)
-    lines = [" · ".join(parts), turn.said, turn.step]
+    header = " · ".join([_header(raw_status), *_stats(turn, live=True)])
+    lines = [header, turn.said, turn.step]
     return "\n".join(line for line in lines if line)
 
 
@@ -237,6 +261,60 @@ def render_finished(key: CardKey, text: str) -> str:
         return text
     first, newline, rest = text.partition("\n")
     return " · ".join([first, *_stats(turn, live=False)]) + newline + rest
+
+
+def _format_age(seconds: float) -> str:
+    """How long a task runs, in steps that grow so that waiting costs few edits."""
+    minutes = int(seconds) // _MINUTE
+    if minutes < 1:
+        return "<1m"
+    if minutes >= _MINUTE:
+        return _format_duration((minutes - minutes % 10) * _MINUTE)
+    return f"{minutes if minutes < 10 else minutes - minutes % 5}m"  # noqa: PLR2004
+
+
+def lasting(text: str) -> tuple[str, bool]:
+    """What a restart has to know of a card. Ticking numbers are not part of it."""
+    if is_live(text):
+        return "", False
+    card, waiting, _ = text.partition(_BACKGROUND_MARK)
+    return card, bool(waiting)
+
+
+def with_background(text: str, window_id: str) -> str:
+    """Put the list of running background tasks under *text*, or renew it."""
+    tasks = get_background_work(window_id)
+    if tasks is None:
+        return text
+    text = text.partition(_BACKGROUND_MARK)[0]
+    if not tasks:
+        return text
+    # Whole minutes, so that all ages change in one edit.
+    now = time.time() // _MINUTE * _MINUTE
+    lines = [f"{_BACKGROUND_MARK}{len(tasks)}"]
+    lines += [
+        f"{tool_emoji(task.tool)} {compact_arg(task.label, _MAX_BACKGROUND_LABEL)}"
+        f" · {_format_age(now - task.started)}"
+        for task in tasks[-_MAX_BACKGROUND_LINES:]
+    ]
+    if len(tasks) > _MAX_BACKGROUND_LINES:
+        lines.append(f"+{len(tasks) - _MAX_BACKGROUND_LINES} more")
+    return text + "\n".join(lines)
+
+
+def awaits_background(
+    key: CardKey, window_id: str, shown: str, raw_status: str
+) -> bool:
+    """Whether the agent of a finished card only waits for its background tasks.
+
+    Its status line counts as work all the while, so what tells is that nothing
+    has opened a turn since the last one ended. After a restart the tasks are
+    not known at once, and the card on screen speaks for them.
+    """
+    if key in _turns or not is_finished(shown) or _header(raw_status) != WORKING:
+        return False
+    tasks = get_background_work(window_id)
+    return _BACKGROUND_MARK in shown if tasks is None else bool(tasks)
 
 
 # ── Refresh budget ─────────────────────────────────────────────────────────

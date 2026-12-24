@@ -15,7 +15,10 @@ Capability descriptor:
 
 import re
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+if TYPE_CHECKING:
+    from ..background_work import BackgroundChange
 
 # ── Type aliases for AgentMessage fields ─────────────────────────────────
 MessageRole = Literal["user", "assistant"]
@@ -26,6 +29,8 @@ ContentType = Literal["text", "thinking", "tool_use", "tool_result", "local_comm
 PHASE_COMMENTARY = "commentary"
 # A prompt typed while the agent was busy, reported when the agent picks it up.
 PHASE_QUEUED = "queued"
+# Not a text: a background task woke the agent, nobody asked it anything.
+PHASE_NOTICE = "notice"
 
 # ── Shared validation ────────────────────────────────────────────────────
 # Alphanumeric + hyphens/underscores — rejects shell metacharacters.
@@ -184,6 +189,14 @@ class AgentProvider(Protocol):
 
     @property
     def capabilities(self) -> ProviderCapabilities: ...
+
+    @property
+    def background_markers(self) -> tuple[bytes, ...]:
+        """What a transcript line must contain to matter to ``background_changes``.
+
+        Empty when the provider's transcripts record no background work.
+        """
+        ...
 
     def make_launch_args(
         self,
@@ -378,3 +391,7 @@ class AgentProvider(Protocol):
         Called on each batch of new transcript entries. Default: no-op.
         Only providers with ``supports_task_tracking=True`` implement this.
         """
+
+    def background_changes(self, entries: list[dict]) -> list[BackgroundChange]:
+        """Return the background work that starts or ends in *entries*."""
+        ...

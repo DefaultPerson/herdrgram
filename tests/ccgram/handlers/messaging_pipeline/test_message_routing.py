@@ -300,3 +300,34 @@ async def test_the_comment_before_a_question_is_sent_once(bot, mock_deps, epheme
         )
     sent = [call.kwargs["parts"] for call in mock_deps["eq"].await_args_list]
     assert sent == ([["two ways"]] if ephemeral else [])
+
+
+async def test_a_notice_opens_a_turn_and_its_reply_is_a_report(bot, mock_deps):
+    notice = _make_msg(text="update", role="user", phase="notice")
+    module = "ccgram.handlers.messaging_pipeline.message_routing"
+    with (
+        patch(f"{module}.live_card") as card,
+        patch(f"{module}.close_reports") as close,
+        patch(f"{module}.is_ephemeral_tools", return_value=True) as ephemeral,
+        patch(f"{module}.get_background_work", return_value=["task"]) as running,
+    ):
+        await handle_new_message(notice, bot)
+        mock_deps["eq"].assert_not_awaited()
+        card.begin.assert_called_once()
+        close.assert_not_called()
+
+        async def reply_is_report() -> bool:
+            await handle_new_message(notice, bot)
+            await handle_new_message(_make_msg(text="Still waiting."), bot)
+            return mock_deps["eq"].await_args.kwargs["is_report"]
+
+        assert await reply_is_report() is True
+        running.return_value = []
+        assert await reply_is_report() is False
+        running.return_value = ["task"]
+        ephemeral.return_value = False
+        assert await reply_is_report() is False
+        close.assert_not_called()
+
+        await handle_new_message(_make_msg(text="hello", role="user"), bot)
+        close.assert_called_once()

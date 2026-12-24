@@ -50,6 +50,7 @@ from ..status.status_bubble import (
     process_status_update,
 )
 from .backlog import BacklogSnapshot, register_snapshot_provider
+from .background_reports import close_reports, deliver_report
 from .message_sender import (
     edit_with_fallback,
     rate_limit_send,
@@ -392,6 +393,8 @@ def _can_merge_tasks(base: ContentTask, candidate: MessageTask) -> bool:
         or base.source_session_id != candidate.source_session_id
         # A comment may be bound for the card, never for an answer's message.
         or base.is_comment != candidate.is_comment
+        or base.is_report
+        or candidate.is_report
         or base.content_type != "text"
         or candidate.content_type != "text"
         or base.tool_use_id is not None
@@ -673,6 +676,9 @@ async def _handle_content_task(
         return await _handle_tool_task(client, user_id, task, queue, dispatch_state)
 
     await flush_if_active(client, user_id, task)
+    if task.is_report:
+        chat_id = task.chat_id or thread_router.resolve_chat_id(user_id, task.thread_id)
+        return DispatchResult(0, await deliver_report(client, user_id, chat_id, task))
 
     merged_task, merge_count = await _merge_content_tasks(queue, task, lock)
     if merge_count > 0:
@@ -683,6 +689,7 @@ async def _handle_content_task(
     dispatch_state.retry_task = merged_task
     outcome = await _process_content_task(client, user_id, merged_task)
     if outcome is DeliveryOutcome.DELIVERED and task.content_type == "text":
+        close_reports(user_id, task.thread_id)
         await keep_status_last(
             client, user_id, thread_key(task.thread_id), from_user=task.role == "user"
         )
@@ -1169,6 +1176,7 @@ async def enqueue_content_message(
     source_checkpoint: int | None = None,
     is_backlog_notice: bool = False,
     is_comment: bool = False,
+    is_report: bool = False,
     label: str = "",
 ) -> bool:
     """Enqueue a content message task and report whether it entered the queue."""
@@ -1202,6 +1210,7 @@ async def enqueue_content_message(
         ),
         is_backlog_notice=is_backlog_notice,
         is_comment=is_comment,
+        is_report=is_report,
         label=label,
     )
     queue.put_nowait(task)

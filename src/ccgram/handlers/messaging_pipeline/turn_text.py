@@ -14,6 +14,10 @@ Three kinds of commentary are answers after all and stay messages:
   - the one right before an interactive prompt, which explains the choice. The
     caller takes it from ``comment`` when the prompt appears.
 
+A turn nobody asked for is different. When a background task wakes the agent and
+it says something short, that is a ``report``: "CI is running, waiting". It is
+news only while something is still running, which the caller knows.
+
 Pure apart from the per-window registry. Live delivery keeps one reader per
 topic window; a replay runs a fresh one over the messages it loaded.
 """
@@ -23,7 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from ...providers.base import PHASE_COMMENTARY, PHASE_QUEUED
+from ...providers.base import PHASE_COMMENTARY, PHASE_NOTICE, PHASE_QUEUED
 from ...topic_state_registry import topic_state
 
 # Of a week of Claude commentary 98% was under this, and what was over it was
@@ -39,12 +43,15 @@ class TurnText:
 
     working: bool = False
     asked: bool = False
+    woken: bool = False
     comment: str = ""
+    report: bool = False
 
     def is_progress(
         self, *, role: str, content_type: str, phase: str | None, text: str
     ) -> bool:
         """Read the next transcript message; True when it only shows progress."""
+        self.report = False
         if content_type in _PROGRESS_TYPES:
             self.working = True
             if content_type == "tool_use":
@@ -53,12 +60,20 @@ class TurnText:
         if content_type != "text":
             return False
         self.comment = ""
+        if phase == PHASE_NOTICE:
+            self.asked = self.working = False
+            self.woken = True
+            return True
         if role == "user":
+            self.woken = False
             self.asked = self.working or phase == PHASE_QUEUED
             self.working = False
             return False
         asked, self.asked = self.asked, False
         self.working = phase == PHASE_COMMENTARY
+        if not self.working:
+            self.report = self.woken and len(text) <= MAX_COMMENT
+            self.woken = False
         if not self.working or asked or len(text) > MAX_COMMENT:
             return False
         self.comment = text

@@ -20,7 +20,8 @@ from typing import Any
 from ccgram.expandable_quote import EXPANDABLE_QUOTE_START, format_expandable_quote
 from ccgram.tool_format import format_tool_line
 
-from .providers.base import PHASE_COMMENTARY, PHASE_QUEUED
+from .providers.base import PHASE_COMMENTARY, PHASE_NOTICE, PHASE_QUEUED
+from .providers.claude_background import is_notice
 from .utils import shorten_path
 
 
@@ -812,6 +813,19 @@ class TranscriptParser:
                     result.append(entry)
                 continue
             state.last_cmd_name = None
+
+            # For live delivery only: a history has no use for an empty prompt.
+            if _carry_over and msg_type == "user" and is_notice(data):
+                result.append(
+                    ParsedEntry(
+                        role="user",
+                        text="Background task update",
+                        content_type="text",
+                        timestamp=entry_timestamp,
+                        phase=PHASE_NOTICE,
+                    )
+                )
+                continue
 
             if msg_type == "assistant":
                 # More tool calls follow this text, so it is not the answer.

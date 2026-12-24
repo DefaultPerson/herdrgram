@@ -580,6 +580,9 @@ class SessionMonitor:
         await self._transcript_reader._process_session_file(
             session_id, file_path, new_messages, window_id=window_id
         )
+        await self._transcript_reader.follow_background_work(
+            session_id, file_path, window_id
+        )
 
     def _scan_projects_sync(self, active_cwds: set) -> list:
         """Scan projects synchronously (delegates to TranscriptReader)."""

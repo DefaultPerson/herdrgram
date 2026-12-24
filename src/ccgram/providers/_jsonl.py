@@ -20,6 +20,7 @@ Base class:
 import json
 from typing import Any, ClassVar, cast
 
+from ccgram.background_work import BackgroundChange
 from ccgram.providers.base import (
     AgentMessage,
     ContentType,
@@ -160,6 +161,7 @@ class JsonlProvider:
 
     _CAPS: ClassVar[ProviderCapabilities]
     _BUILTINS: ClassVar[dict[str, str]] = {}
+    background_markers: tuple[bytes, ...] = ()
 
     @property
     def capabilities(self) -> ProviderCapabilities:
@@ -298,3 +300,9 @@ class JsonlProvider:
         entries: list[dict],  # noqa: ARG002
     ) -> None:
         return None
+
+    def background_changes(
+        self,
+        entries: list[dict],  # noqa: ARG002 — protocol signature
+    ) -> list[BackgroundChange]:
+        return []

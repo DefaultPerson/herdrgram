@@ -394,6 +394,18 @@ The middle line is the last thing the agent said (💬) or thought (💭), the b
 
 Agents narrate between tool calls, and those remarks stay on the card. A remark becomes a message of its own when it is really an answer: it is longer than 500 characters, it is the first reply to something you sent while the agent was busy, or a question to you follows it.
 
+Commands, monitors and agents that run in the background are listed at the bottom of the card with their names and running times. The turn can end while they go on: the card then reads `✓ Ready`, keeps its buttons, and keeps the list up to date until the last task is over:
+
+```
+✓ Ready · 3m 05s · 22 steps
+
+⏳ In background: 2
+🤖 Write the parser tests · 12m
+💻 Build the images · 4m
+```
+
+Every task that ends wakes the agent, which often only says that it waits for the next one. While something is still running, such short reports share one silent 🕓 message: the latest on top, the earlier ones folded below. A long report, an answer to your own message, and whatever comes after the last task are ordinary messages with sound. The list covers Claude Code (commands, monitors, agents, workflows) and Codex (subagents).
+
 Text an agent's own machinery puts into the transcript is not shown at all: skill instructions, scheduled prompts, and the summary a compacted session continues from. A prompt of yours longer than 500 characters is folded into an expandable quote.
 
 Telegram has no tables, so a markdown table wider than a phone screen is sent as a list with one entry per row.

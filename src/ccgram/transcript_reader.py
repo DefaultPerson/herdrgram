@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 import aiofiles
 import structlog
 
+from .background_work import background_work, scan_transcript
 from .monitor_events import NewMessage, SessionInfo
 from .monitor_state import MonitorState, TrackedSession
 from .providers import (
@@ -29,6 +30,7 @@ from .providers import (
     get_provider_for_window,
     registry,
 )
+from .thread_router import thread_router
 from .utils import log_throttle_reset, log_throttled, read_cwd_from_jsonl
 
 if TYPE_CHECKING:
@@ -540,6 +542,8 @@ class TranscriptReader:
         except OSError:
             return None
         self._state.cancel_skip(session_id)
+        # Nobody reads what is skipped here, so the next poll scans it.
+        background_work.forget_session(session_id)
         self._state.update_session(
             TrackedSession(
                 session_id=session_id,
@@ -715,6 +719,30 @@ class TranscriptReader:
         )
         self._state.update_session(tracked)
 
+    async def follow_background_work(
+        self, session_id: str, file_path: Path, window_id: str
+    ) -> None:
+        """Learn what a session with a topic has running, once per session.
+
+        New entries keep it up to date from here on.
+        """
+        if background_work.follows(window_id, session_id) or not (
+            thread_router.has_window(window_id)
+        ):
+            return
+        tracked = self._state.get_session(session_id)
+        provider = _resolve_provider_for_file(window_id, file_path)
+        if tracked is None or not provider.background_markers:
+            return
+        changes = await asyncio.to_thread(
+            scan_transcript,
+            file_path,
+            self._parse_pos(tracked),
+            provider.background_markers,
+            provider.background_changes,
+        )
+        background_work.seed(window_id, session_id, changes)
+
     def _append_provider_messages(
         self,
         session_id: str,
@@ -726,6 +754,10 @@ class TranscriptReader:
     ) -> None:
         if provider.capabilities.supports_task_tracking and window_id:
             provider.apply_task_entries(window_id, session_id, new_entries)
+        if background_work.follows(window_id, session_id):
+            background_work.apply(
+                window_id, session_id, provider.background_changes(new_entries)
+            )
         session_cwd = next(
             (
                 details.get("cwd")

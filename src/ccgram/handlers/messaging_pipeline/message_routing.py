@@ -12,8 +12,9 @@ from pathlib import Path
 import structlog
 
 from ... import session_query
-from ...providers.base import PHASE_QUEUED
+from ...providers.base import PHASE_NOTICE, PHASE_QUEUED
 from ...session_monitor import NewMessage
+from ...session_state_ports.live_session_state import get_background_work
 from ...telegram_client import TelegramClient, unwrap_bot
 from ...telegram_draft import DRAFT_UNSET, DraftStream
 from ...user_preferences import user_preferences
@@ -27,8 +28,11 @@ from ..interactive import (
     set_interactive_mode,
 )
 from ..response_builder import build_response_parts
+from ..status import live_card
 from ..telegram_origin import consume_telegram_injection
+from .background_reports import close_reports
 from .message_queue import enqueue_content_message, get_message_queue
+from .message_task import thread_key
 from .turn_text import live_turn
 
 logger = structlog.get_logger()
@@ -183,9 +187,13 @@ async def handle_new_message(msg: NewMessage, client: TelegramClient) -> None:  
             phase=msg.phase,
             text=msg.text,
         )
-        # The sender knows what they typed. It is here for ``turn`` alone: the
-        # next text answers it.
-        if msg.phase == PHASE_QUEUED:
+        if msg.role == "user" and msg.content_type == "text" and msg.is_complete:
+            live_card.begin((user_id, thread_key(thread_id)), window_id)
+            if msg.phase != PHASE_NOTICE:
+                close_reports(user_id, thread_id)
+        # The sender knows what they typed, and a notice says nothing. Both are
+        # here for the turn alone.
+        if msg.phase in (PHASE_QUEUED, PHASE_NOTICE):
             continue
 
         if (
@@ -262,6 +270,9 @@ async def handle_new_message(msg: NewMessage, client: TelegramClient) -> None:  
                 chat_id=chat_id,
                 source_session_id=msg.session_id,
                 is_comment=is_progress and msg.content_type == "text",
+                is_report=turn.report
+                and is_ephemeral_tools(window_id)
+                and bool(get_background_work(window_id)),
                 label=msg.label,
             )
 

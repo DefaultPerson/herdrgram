@@ -915,3 +915,13 @@ class TestWhoWroteIt:
         text = "<local-command-stdout>\x1b[2mCompacted\x1b[22m</local-command-stdout>"
         entries, _ = TranscriptParser.parse_entries([self._user(text)])
         assert entries[0].text == "`Compacted`"
+
+    def test_a_background_notice_is_only_a_mark_in_live_delivery(self):
+        text = "<task-notification>\n<status>completed</status>"
+        notice = self._user(text, origin={"kind": "task-notification"})
+        live, _ = TranscriptParser.parse_entries([notice], pending_tools={})
+        assert [(e.role, e.phase, text in e.text) for e in live] == [
+            ("user", "notice", False)
+        ]
+        history, _ = TranscriptParser.parse_entries([notice])
+        assert history == []

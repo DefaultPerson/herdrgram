@@ -15,6 +15,7 @@ from typing import Any, cast
 
 import structlog
 
+from ccgram.background_work import BackgroundChange
 from ccgram.cc_commands import CC_BUILTINS
 from ccgram.providers._resume import discover_claude_sessions
 from ccgram.providers.base import UUID_RE
@@ -29,6 +30,7 @@ from ccgram.providers.base import (
     StatusUpdate,
 )
 
+from ccgram.providers.claude_background import MARKERS, read_background_changes
 from ccgram.terminal_parser import (
     extract_bash_output,
     extract_interactive_content,
@@ -148,6 +150,8 @@ class ClaudeProvider:
             }
         ),
     )
+
+    background_markers = MARKERS
 
     @property
     def capabilities(self) -> ProviderCapabilities:
@@ -407,3 +411,6 @@ class ClaudeProvider:
         from ccgram.claude_task_state import claude_task_state
 
         claude_task_state.apply_entries(window_id, session_id, entries)
+
+    def background_changes(self, entries: list[dict]) -> list[BackgroundChange]:
+        return read_background_changes(entries)

@@ -245,8 +245,8 @@ async def _handle_subagent_start(event: HookEvent, _client: TelegramClient) -> N
         name,
     )
 
-    # No immediate status update — the polling loop (1s) already appends
-    # subagent count/names to the status bubble via get_subagent_names().
+    # No status update: the card lists agents from the transcript, and a tool
+    # batch reads the names via get_subagent_names().
 
 
 async def _handle_subagent_stop(event: HookEvent, _client: TelegramClient) -> None:

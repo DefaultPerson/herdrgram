@@ -42,6 +42,8 @@ class ContentTask:
     is_backlog_notice: bool = False
     # Text that only narrates the work in progress; see ``turn_text``.
     is_comment: bool = False
+    # What a background task made the agent say; see ``background_reports``.
+    is_report: bool = False
     # What a tool call is for, in the agent's own words.
     label: str = ""
 

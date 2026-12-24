@@ -1,10 +1,12 @@
 """Tests for transcript reader offset handling."""
 
+import json
 import os
 import random
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from ccgram.background_work import background_work
 from ccgram.idle_tracker import IdleTracker
 from ccgram.monitor_state import BacklogSkipIntent, MonitorState, TrackedSession
 from ccgram.transcript_reader import (
@@ -514,3 +516,49 @@ def test_large_transcript_fingerprint_sees_replacement_but_not_an_append(
     # One line inserted early shifts everything behind it.
     session_file.write_bytes(original[:70_000] + b"inserted\n" + original[70_000:])
     assert _prefix_digest(session_file, size) != before
+
+
+async def test_background_work_is_scanned_once_and_then_followed(tmp_path) -> None:
+    def launched(agent_id: str) -> str:
+        entry = {
+            "type": "user",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "c"}]},
+            "toolUseResult": {
+                "status": "async_launched",
+                "agentId": agent_id,
+                "description": agent_id,
+            },
+        }
+        return json.dumps(entry, separators=(",", ":")) + "\n"
+
+    def running() -> list[str]:
+        return [task.label for task in background_work.running("@91")]
+
+    session_file = tmp_path / "transcript.jsonl"
+    session_file.write_text(launched("old"), newline="\n")
+    state = MonitorState(state_file=tmp_path / "monitor_state.json")
+    size = session_file.stat().st_size
+    state.update_session(TrackedSession("sess", str(session_file), size))
+    reader = TranscriptReader(state, IdleTracker())
+
+    async def poll() -> None:
+        await reader._process_session_file("sess", session_file, [], window_id="@91")
+        await reader.follow_background_work("sess", session_file, "@91")
+
+    with patch("ccgram.transcript_reader.thread_router") as router:
+        router.has_window.return_value = False
+        await poll()
+        assert not background_work.follows("@91", "sess")
+
+        router.has_window.return_value = True
+        await poll()
+        assert running() == ["old"]
+
+        with session_file.open("a", newline="\n") as transcript:
+            transcript.write(launched("new"))
+        with patch("ccgram.transcript_reader.scan_transcript") as scan:
+            await poll()
+        scan.assert_not_called()
+        assert running() == ["old", "new"]
+    background_work.forget("@91")

@@ -50,7 +50,7 @@ from ...messaging_pipeline.message_sender import (
     safe_send,
 )
 from ...recovery.recovery_banner import RecoveryBanner, render_banner
-from ...status.status_bubble import settle_idle_card
+from ...status.status_bubble import awaits_background, settle_idle_card
 from ...status.topic_emoji import update_topic_emoji
 from ..polling_state import (
     lifecycle_strategy,
@@ -433,7 +433,8 @@ async def _apply_active_transition(
     if decision.send_status:
         claude_task_state.clear_wait_header(window_id)
         ps.mark_seen_status(window_id)
-        await _send_typing_throttled(bot, user_id, thread_id, runtime=runtime)
+        if not awaits_background(user_id, thread_id, decision.status_text or ""):
+            await _send_typing_throttled(bot, user_id, thread_id, runtime=runtime)
         await enqueue_status_update(
             PTBTelegramClient(bot),
             user_id,

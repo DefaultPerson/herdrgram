@@ -27,6 +27,8 @@ TOOL_EMOJI: dict[str, str] = {
     "LS": "\U0001f4c2",
     "Task": "\U0001f916",
     "Agent": "\U0001f916",
+    "Monitor": "\U0001f441",
+    "Workflow": "\U0001f9e9",
     "TaskCreate": "\U0001f4cb",
     "TaskUpdate": "\U0001f4cb",
     "TaskList": "\U0001f4cb",

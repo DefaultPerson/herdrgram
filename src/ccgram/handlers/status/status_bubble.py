@@ -87,12 +87,10 @@ def load_status_messages(path: Path) -> None:
 def _track(key: tuple[int, int], record: tuple[int, str, str, int]) -> None:
     previous = _status_msg_info.get(key)
     _status_msg_info[key] = record
-    # A ticking card is not worth a disk write; which message it is and whether
-    # its turn is over are.
     if (
         previous is None
         or previous[0] != record[0]
-        or live_card.is_live(previous[2]) != live_card.is_live(record[2])
+        or live_card.lasting(previous[2]) != live_card.lasting(record[2])
     ):
         _save_status_messages()
 
@@ -551,7 +549,22 @@ async def keep_status_last(
     _, window_id, text, _ = info
     await clear_status_message(client, user_id, thread_id_or_0)
     if not from_user and not live_card.is_live(text):
+        live_card.close(key)
+        if live_card.is_finished(text):
+            text = live_card.with_background(text, window_id)
         await send_status_text(client, user_id, thread_id_or_0, window_id, text)
+
+
+def close_finished_turn(user_id: int, thread_id: int | None) -> None:
+    """End the turn of an answer whose card is finished already.
+
+    The Stop hook can outrun the transcript, and a turn opened after it would
+    never be closed.
+    """
+    key = (user_id, thread_key(thread_id))
+    info = _status_msg_info.get(key)
+    if info is not None and live_card.is_finished(info[2]):
+        live_card.close(key)
 
 
 def settle_idle_card(user_id: int, thread_id: int | None) -> bool:
@@ -566,12 +579,58 @@ def settle_idle_card(user_id: int, thread_id: int | None) -> bool:
     if info is not None and live_card.is_live(info[2]):
         return True
     live_card.forget(key)
-    return False
+    # Background work goes on in an idle topic, and its list has to follow.
+    return (
+        info is not None
+        and live_card.is_finished(info[2])
+        and live_card.with_background(info[2], info[1]) != info[2]
+    )
+
+
+def awaits_background(user_id: int, thread_id: int | None, raw_status: str) -> bool:
+    """Whether a topic shows a finished turn whose background work goes on."""
+    key = (user_id, thread_key(thread_id))
+    info = _status_msg_info.get(key)
+    return info is not None and live_card.awaits_background(
+        key, info[1], info[2], raw_status
+    )
 
 
 # ---------------------------------------------------------------------------
 # Status task processors (called by message_queue worker)
 # ---------------------------------------------------------------------------
+
+
+async def _renew_finished_card(
+    client: TelegramClient,
+    key: tuple[int, int],
+    task: StatusUpdateTask,
+    chat_id: int,
+) -> bool:
+    """Keep a finished card finished, with its list of background work renewed.
+
+    True when the report needs nothing else: the agent is idle, or its status
+    line only says that it waits for its background tasks.
+    """
+    if not task.transient and task.text != IDLE_STATUS_TEXT:
+        return False
+    shown = _status_msg_info.get(key)
+    if (
+        shown is None
+        or shown[1] != task.window_id
+        or not live_card.is_finished(shown[2])
+        or live_card.has_turn(key)
+        or not (
+            live_card.is_finished(task.text or "")
+            or live_card.awaits_background(key, shown[1], shown[2], task.text or "")
+        )
+    ):
+        return False
+    text = live_card.with_background(shown[2], task.window_id)
+    if text != shown[2] and live_card.may_refresh(chat_id, key):
+        live_card.note_refresh(chat_id, key)
+        await send_status_text(client, key[0], key[1], task.window_id, text)
+    return True
 
 
 async def process_status_update(
@@ -585,6 +644,8 @@ async def process_status_update(
     text = task.text or ""
     live = task.transient and not live_card.is_finished(text)
     chat_id = thread_router.resolve_chat_id(user_id, tkey or None)
+    if await _renew_finished_card(client, key, task, chat_id):
+        return
     if live:
         if live_card.is_held(key) or not live_card.may_refresh(chat_id, key):
             return
@@ -597,6 +658,8 @@ async def process_status_update(
         await clear_status_message(client, user_id, tkey)
         return
 
+    if live or live_card.is_finished(text):
+        status_text = live_card.with_background(status_text, task.window_id)
     backlog_line, severe = format_backlog_status(user_id, tkey, task.window_id)
     if backlog_line:
         status_text = f"{status_text}\n{backlog_line}"
