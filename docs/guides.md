@@ -244,6 +244,7 @@ All settings accept both CLI flags and environment variables. CLI flags take pre
 | `CCGRAM_TOPIC_RANDOM_ICON`                           | `true`                         | Every topic CCGram creates gets a random forum icon and colour; `false` turns it off                 |
 | `CCGRAM_TOPIC_ON_DEMAND`                             | `false`                        | Set `true` to offer a topic in General for each new session instead of creating one outright        |
 | `CCGRAM_SESSION_BOARD`                               | `false`                        | Set `true` to keep a pinned list of every running session in General (`/board` posts it again)       |
+| `CCGRAM_QUICK_REPLIES`                               | —                              | One-tap buttons under a finished turn: `label=text` or just the text, separated by `\|`             |
 | `CCGRAM_TOPIC_BACKFILL_MESSAGES`                     | `0`                            | Messages replayed into any newly bound topic; `0` (upstream) replays none                            |
 | `CCGRAM_HERDR_REQUIRE_NATIVE_SESSION`                | `false`                        | Set `true` to wait for herdr to name an agent's session before adopting or offering it               |
 | `CCGRAM_HERDR_NATIVE_STATUS_AUTHORITY`               | `false`                        | Set `true` to let a backend's native agent status outrank terminal scraping when resolving status    |
@@ -389,6 +390,14 @@ While an agent works, its topic carries one live card, the same for every provid
 📖 read: `src/foo.py`
 💻 bash: `make test`
 ```
+
+`CCGRAM_QUICK_REPLIES` puts your most frequent messages under `✓ Ready` as buttons:
+
+```ini
+CCGRAM_QUICK_REPLIES=Continue|/compact|Close=/close
+```
+
+`label=text` sends `text`, an entry without `=` sends its label. `/close` closes the topic and leaves the session running. A slash command the agent does not have is left out, and a shell topic gets no quick replies.
 
 The card is silent, stays below the latest answer, and turns into `✓ Ready` with the same totals when the turn ends. Only answers and prompts that need you make a sound. It is redrawn at most every 3 seconds in a private chat and every 6 in a group, multiplied by the number of topics working in that chat, and slows down further for ten minutes after a Telegram flood reply.
 

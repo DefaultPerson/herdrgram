@@ -64,6 +64,7 @@ CB_SESSIONS_KILL_CONFIRM = "sess:killok:"  # sess:killok:<window_id>
 CB_STATUS_ESC = "st:esc:"  # st:esc:<window_id>
 CB_STATUS_SCREENSHOT = "st:ss:"  # st:ss:<window_id>
 CB_STATUS_RECALL = "st:rc:"  # st:rc:<window_id>:<history_index>
+CB_STATUS_QUICK = "st:qr:"  # st:qr:<window_id>:<digest of the text>
 CB_STATUS_LAST_REPLY = "st:lr:"  # st:lr:<window_id>
 CB_STATUS_GET_FILE = "st:gf:"  # st:gf:<window_id>
 CB_STATUS_BACKLOG_JUMP = "st:bl:"  # st:bl:<window_id> (opens confirmation)

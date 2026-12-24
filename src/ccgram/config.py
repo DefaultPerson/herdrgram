@@ -361,6 +361,13 @@ class Config:
             "true",
             "yes",
         )
+        # Buttons under a finished turn, "label=text" or just the text, split by
+        # "|". The text goes to the agent as if typed; "/close" closes the topic.
+        self.quick_replies: dict[str, str] = {}
+        for item in os.getenv("CCGRAM_QUICK_REPLIES", "").split("|"):
+            label, _, text = (part.strip() for part in item.partition("="))
+            if label:
+                self.quick_replies[label] = text or label
         # How many transcript messages a newly bound topic replays before live
         # delivery takes over. Upstream replays nothing — a topic bound to a
         # session that has been running for a while starts empty and only shows

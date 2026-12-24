@@ -3,6 +3,7 @@
 Handles inline keyboard callbacks originating from the status-bubble keyboard
 built by status_bubble.py:
   - CB_STATUS_RECALL: Send one of the last shown commands directly
+  - CB_STATUS_QUICK: Send one of the configured quick replies
   - CB_STATUS_LAST_REPLY: Show last assistant reply (or last shell output)
   - CB_STATUS_GET_FILE: Open the file browser to download a file from agent CWD
   - CB_STATUS_ESC: Send Escape key from status message
@@ -14,7 +15,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 import asyncio
 import contextlib
+import hashlib
 import io
+import time
 
 import structlog
 
@@ -45,11 +48,13 @@ from ..callback_data import (
     CB_STATUS_ESC,
     CB_STATUS_GET_FILE,
     CB_STATUS_LAST_REPLY,
+    CB_STATUS_QUICK,
     CB_STATUS_RECALL,
 )
 from ..callback_helpers import get_thread_id, parse_target, user_owns_window
 from ..callback_tokens import compact_callback_data, resolve_callback_data
 from ..callback_registry import register
+from ..messaging_pipeline.message_sender import safe_send
 from ..live.screenshot_callbacks import (
     KEY_LABELS,
     KEYS_SEND_MAP,
@@ -63,6 +68,12 @@ logger = structlog.get_logger()
 
 _KEY_REFRESH_DELAY = 0.3  # seconds — debounce window for rapid key taps
 _pending_key_refreshes: dict[tuple[int, str], asyncio.Task[None]] = {}
+
+_CLOSE_COMMAND = "/close"
+# The card keeps its buttons until the agent is seen working, so a second tap
+# within this many seconds is the same tap.
+_QUICK_REPEAT_SECONDS = 5.0
+_quick_sent_at: dict[tuple[str, str], float] = {}
 
 
 def build_dashboard_button(window_id: str, user_id: int) -> InlineKeyboardButton | None:
@@ -83,6 +94,47 @@ def build_dashboard_button(window_id: str, user_id: int) -> InlineKeyboardButton
     )
     url = f"{base_url.rstrip('/')}/app/{token}"
     return InlineKeyboardButton("\U0001fa9f Dashboard", web_app=WebAppInfo(url=url))
+
+
+def _text_digest(text: str) -> str:
+    """Name a reply in callback data, so a changed list never sends another."""
+    return hashlib.sha256(text.encode()).hexdigest()[:8]
+
+
+def build_quick_replies(window_id: str) -> list[InlineKeyboardButton]:
+    """The ``CCGRAM_QUICK_REPLIES`` buttons this window's agent understands."""
+    if not config.quick_replies:
+        return []
+    # Lazy: providers/__init__ pulls in process_detection / shell_infra.
+    from ...providers import get_provider_for_window
+
+    capabilities = get_provider_for_window(
+        window_id, provider_name=window_query.get_window_provider(window_id)
+    ).capabilities
+    if capabilities.chat_first_command_path:
+        # A shell would run the words as a command.
+        return []
+    known = {f"/{name.lstrip('/')}" for name in capabilities.builtin_commands}
+    return [
+        InlineKeyboardButton(
+            label,
+            callback_data=compact_callback_data(
+                CB_STATUS_QUICK,
+                f"{CB_STATUS_QUICK}{window_id}:{_text_digest(text)}",
+                window_id,
+            ),
+        )
+        for label, text in config.quick_replies.items()
+        if not text.startswith("/")
+        or text == _CLOSE_COMMAND
+        or text.split()[0] in known
+    ]
+
+
+@topic_state.register("window")
+def _clear_quick_replies(window_id: str) -> None:
+    for key in [key for key in _quick_sent_at if key[0] == window_id]:
+        del _quick_sent_at[key]
 
 
 @topic_state.register("window")
@@ -181,6 +233,66 @@ async def _handle_status_recall(
 
     record_command(user_id, thread_id, command)
     await query.answer("\u21a9 Sent")
+
+
+async def _handle_quick_reply(
+    query: CallbackQuery,
+    user_id: int,
+    data: str,
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    """Handle CB_STATUS_QUICK: send a quick reply, or close the topic."""
+    window_id, _, digest = data[len(CB_STATUS_QUICK) :].rpartition(":")
+    chat_id = query.message.chat.id if query.message else None
+    thread_id = get_thread_id(update)
+    text = next(
+        (t for t in config.quick_replies.values() if _text_digest(t) == digest), None
+    )
+    if (
+        text is None
+        or thread_id is None
+        or not user_owns_window(user_id, window_id, chat_id)
+        or thread_router.resolve_window_for_thread(user_id, thread_id, chat_id)
+        != window_id
+    ):
+        await query.answer("This button has expired", show_alert=True)
+        return
+    key = (window_id, digest)
+    now = time.monotonic()
+    if now - _quick_sent_at.get(key, float("-inf")) < _QUICK_REPEAT_SECONDS:
+        await query.answer("Already sent")
+        return
+    _quick_sent_at[key] = now
+
+    if text == _CLOSE_COMMAND:
+        # Lazy: cleanup imports the status package at module level.
+        from ..cleanup import close_topic
+
+        await query.answer("Closing the topic…")
+        client = PTBTelegramClient(query.get_bot())
+        name = thread_router.get_display_name(window_id) or window_id
+        error = await close_topic(
+            client,
+            user_id,
+            thread_id,
+            chat_id,
+            window_id,
+            name,
+            user_data=context.user_data,
+        )
+        if error and chat_id is not None:
+            await safe_send(client, chat_id, error, message_thread_id=thread_id)
+        return
+
+    # Sent without a thread, so it is not taken for a message the topic already
+    # shows and its echo leaves a trace of what was pressed.
+    ok, err = await send_telegram_to_window(user_id, window_id, None, text)
+    if not ok:
+        del _quick_sent_at[key]
+        await query.answer(err or "Failed to send", show_alert=True)
+        return
+    await query.answer("↩ Sent")
 
 
 async def _handle_status_esc(query: CallbackQuery, user_id: int, data: str) -> None:
@@ -516,6 +628,10 @@ async def _handle_status_bar_action(
         await _handle_backlog_cancel(query)
         return
 
+    if data.startswith(CB_STATUS_QUICK):
+        await _handle_quick_reply(query, user_id, data, update, context)
+        return
+
     if data.startswith(CB_STATUS_GET_FILE):
         await _handle_get_file(query, user_id, data, update, context)
         return
@@ -523,6 +639,7 @@ async def _handle_status_bar_action(
 
 @register(
     CB_STATUS_RECALL,
+    CB_STATUS_QUICK,
     CB_STATUS_ESC,
     CB_KEYS_PREFIX,
     CB_STATUS_LAST_REPLY,

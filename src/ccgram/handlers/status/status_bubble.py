@@ -128,10 +128,12 @@ def build_status_keyboard(
     user_id: int | None = None,
     is_group: bool = False,
     backlog_severe: bool = False,
+    finished: bool = False,
 ) -> InlineKeyboardMarkup:
     """Build inline keyboard for status messages.
 
     Layout:
+      Row 0 (optional): the quick replies, once the turn has finished
       Row 1 (optional): up to 2 history-recall buttons
       Row 2: [⎋ Esc] [📸 Screenshot] [📄 Last] [📥 Get File]
       Row 3 (optional): [🪟 Dashboard] when Mini App is enabled, user_id is set,
@@ -145,9 +147,11 @@ def build_status_keyboard(
     from ..command_history import truncate_for_display
 
     # Lazy: status_bubble ↔ status_bar_actions sibling cycle
-    from .status_bar_actions import build_dashboard_button
+    from .status_bar_actions import build_dashboard_button, build_quick_replies
 
     rows: list[list[InlineKeyboardButton]] = []
+    if finished and (replies := build_quick_replies(window_id)):
+        rows.append(replies)
 
     if history:
         hist_row: list[InlineKeyboardButton] = []
@@ -436,6 +440,7 @@ async def send_status_text(
         user_id=user_id,
         is_group=(thread_id_or_0 != 0),
         backlog_severe=backlog_severe,
+        finished=live_card.is_finished(text),
     )
 
     existing = _status_msg_info.get(skey)

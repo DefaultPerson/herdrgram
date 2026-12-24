@@ -196,6 +196,7 @@ CLOSE_NOT_IN_TOPIC = "❌ Use this command inside a topic."
 CLOSE_CLOSED = "🔒 Topic closed: {name}"
 CLOSE_DELETED = "🗑 Topic deleted: {name}"
 CLOSE_SESSION_ALIVE = "The session keeps running and is offered again in General."
+CLOSE_ON_BOARD = "The session keeps running: open it from the pinned list."
 CLOSE_NO_BINDING = "No session was bound to it."
 CLOSE_FAILED = (
     "✂ Unbound from `{name}`, but Telegram would not remove this topic: {error}\n"
@@ -317,18 +318,30 @@ async def close_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     target = await _command_topic(update)
     if target is None:
         return
-    user_id, thread_id, chat_id, window_id, name = target
     assert update.message is not None  # checked by _command_topic
     client = PTBTelegramClient(context.bot)
+    error = await close_topic(client, *target, user_data=context.user_data)
+    if error:
+        await safe_reply(update.message, error)
 
+
+async def close_topic(
+    client: TelegramClient,
+    user_id: int,
+    thread_id: int,
+    chat_id: int | None,
+    window_id: str | None,
+    name: str,
+    *,
+    user_data: dict[str, Any] | None = None,
+) -> str | None:
+    """Do what /close does. Returns the text to show if the topic stayed."""
     if window_id:
         await enqueue_status_update(client, user_id, window_id, None, thread_id)
         clear_kwargs: dict = {"window_id": window_id, "window_dead": False}
         if chat_id is not None:
             clear_kwargs["chat_id"] = chat_id
-        await clear_topic_state(
-            user_id, thread_id, client, context.user_data, **clear_kwargs
-        )
+        await clear_topic_state(user_id, thread_id, client, user_data, **clear_kwargs)
         thread_router.unbind_thread(user_id, thread_id, chat_id=chat_id)
 
     target_chat_id = (
@@ -338,15 +351,13 @@ async def close_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
     removed, deleted, error = await _remove_topic(client, target_chat_id, thread_id)
     if not removed:
-        await safe_reply(
-            update.message, CLOSE_FAILED.format(name=name, error=error or "unknown")
-        )
-        return
+        return CLOSE_FAILED.format(name=name, error=error or "unknown")
 
     # The note goes to General, the chat's control lane: a deleted topic takes
     # any reply in it with it, and a closed one may refuse further posts.
     headline = (CLOSE_DELETED if deleted else CLOSE_CLOSED).format(name=name)
-    tail = CLOSE_SESSION_ALIVE if window_id else CLOSE_NO_BINDING
+    alive = CLOSE_ON_BOARD if config.session_board else CLOSE_SESSION_ALIVE
+    tail = alive if window_id else CLOSE_NO_BINDING
     await safe_send(client, target_chat_id, f"{headline}\n{tail}")
     logger.info(
         "topic_retired_by_command",
@@ -355,6 +366,7 @@ async def close_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         window_id=window_id or "",
         deleted=deleted,
     )
+    return None
 
 
 # ── /kill ─────────────────────────────────────────────────────────────────
